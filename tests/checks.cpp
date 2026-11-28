@@ -193,6 +193,7 @@ namespace {
 }
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
     printf("cs2voice checks\n");
     check_json();
 

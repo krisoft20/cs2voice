@@ -94,7 +94,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return 0;
     }
     dbg::init(text::utf8(data) + "\\cs2voice.log");
-    dbg::print("[+] cs2voice starting");
+    FILETIME made, gone, kernel, user, now;
+    GetProcessTimes(GetCurrentProcess(), &made, &gone, &kernel, &user);
+    GetSystemTimePreciseAsFileTime(&now);
+    ULARGE_INTEGER a = {made.dwLowDateTime, made.dwHighDateTime}, b = {now.dwLowDateTime, now.dwHighDateTime};
+    dbg::print("[+] cs2voice starting, %llu ms after the process was created", (unsigned long long)((b.QuadPart - a.QuadPart) / 10000));
     crash::init(data + L"\\crashes");
 
     std::wstring read = arg(L"--read");
@@ -153,7 +157,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (!shot.empty())
         web::screenshot(shot, arg(L"--page"), (UINT)_wtoi(arg(L"--wait").c_str()));
     int code = 1;
-    if (web::runtime() && window::init(inst, 1440, 900, !shot.empty()) && bridge::init(data) && web::init(window::handle(), arg(L"--dev"), data + (shot.empty() ? L"\\webview" : L"\\webview-shot"), data)) {
+    if (web::runtime() && web::start(data + (shot.empty() ? L"\\webview" : L"\\webview-shot"), arg(L"--devtools")) && (dbg::print("[t] runtime"), true) && window::init(inst, 1440, 900, !shot.empty()) && (dbg::print("[t] window"), true) && bridge::init(data) && (dbg::print("[t] bridge"), true) && web::init(window::handle(), arg(L"--dev"), data)) {
         while (window::pump())
             ;
         code = 0;

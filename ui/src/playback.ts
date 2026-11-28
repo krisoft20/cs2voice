@@ -1,12 +1,38 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import * as engine from './player'
 import { drop, open, type Spurt, type Voice } from './voicedata'
+
+const DRAW_MS = 1000 / 60
+const PROBE = 8
+const FAST_MS = 10
+const HIDDEN_MS = 250
+
+export type Clock = { get: () => number; on: (fn: () => void) => () => void; set: (at: number) => void }
+
+const clockOf = (): Clock => {
+  let at = 0
+  const subs = new Set<() => void>()
+  return {
+    get: () => at,
+    on: fn => {
+      subs.add(fn)
+      return () => subs.delete(fn)
+    },
+    set: next => {
+      if (next === at) return
+      at = next
+      for (const fn of subs) fn()
+    },
+  }
+}
+
+export const usePlayhead = (pb: Playback) => useSyncExternalStore(pb.clock.on, pb.clock.get)
 
 export type Playback = {
   timeline: Voice | null
   ready: number
   failed: string
-  at: number
+  clock: Clock
   playing: boolean
   skip: boolean
   rate: number
@@ -24,7 +50,8 @@ export type Playback = {
 export function usePlayback(timeline: Voice | null, active: boolean): Playback {
   const [ready, setReady] = useState(0)
   const [failed, setFailed] = useState('')
-  const [at, setAt] = useState(0)
+  const [clock] = useState(clockOf)
+  const setAt = clock.set
   const [playing, setPlaying] = useState(false)
   const [skip, setSkipState] = useState(false)
   const [rate, setRateState] = useState(1)
@@ -69,7 +96,7 @@ export function usePlayback(timeline: Voice | null, active: boolean): Playback {
     const p = engine.create(timeline, load)
     p.rate = rateRef.current
     p.skipSilence = skipRef.current
-    p.master.gain.value = volumeRef.current
+    p.volume = volumeRef.current
     setReady(timeline.spurts.length ? 0 : 1)
     setFailed('')
     setPlaying(false)
@@ -88,16 +115,47 @@ export function usePlayback(timeline: Voice | null, active: boolean): Playback {
   useEffect(() => {
     if (!playing) return
     let frame = 0
+    let timer = 0
+    let prev = 0
+    let next = 0
+    const gaps: number[] = []
     const step = () => {
       const p = player.current
-      if (!p) return
+      if (!p) return false
+      engine.tick(p, s => !mutedRef.current.has(s))
+      setAt(engine.now(p))
+      if (p.playing) return true
+      setPlaying(false)
+      return false
+    }
+    const paced = () => {
+      if (!step()) return
+      const now = performance.now()
+      next = document.hidden ? now + HIDDEN_MS : Math.max(next + DRAW_MS, now)
+      timer = window.setTimeout(paced, next - now)
+    }
+    const synced = (t: number) => {
+      if (prev) gaps.push(t - prev)
+      prev = t
+      if (!step()) return
+      if (gaps.length === PROBE && gaps.sort((a, b) => a - b)[PROBE >> 1] < FAST_MS) {
+        next = performance.now() + DRAW_MS
+        timer = window.setTimeout(paced, DRAW_MS)
+      } else frame = requestAnimationFrame(synced)
+    }
+    frame = requestAnimationFrame(synced)
+    const hidden = setInterval(() => {
+      const p = player.current
+      if (!document.hidden || !p) return
       engine.tick(p, s => !mutedRef.current.has(s))
       setAt(engine.now(p))
       if (!p.playing) setPlaying(false)
-      else frame = requestAnimationFrame(step)
+    }, HIDDEN_MS)
+    return () => {
+      cancelAnimationFrame(frame)
+      clearTimeout(timer)
+      clearInterval(hidden)
     }
-    frame = requestAnimationFrame(step)
-    return () => cancelAnimationFrame(frame)
   }, [playing])
 
   const togglePlay = () => {
@@ -107,6 +165,7 @@ export function usePlayback(timeline: Voice | null, active: boolean): Playback {
       engine.pause(p)
       setPlaying(false)
     } else {
+      const at = clock.get()
       engine.play(p, at >= timeline.length ? 0 : at)
       setPlaying(true)
     }
@@ -165,5 +224,5 @@ export function usePlayback(timeline: Voice | null, active: boolean): Playback {
 
   const load = (list: Spurt[]) => source.current?.(list) ?? Promise.resolve()
 
-  return { timeline, ready, failed, at, playing, skip, rate, volume, muted, togglePlay, seek, setSkip, setRate, setVolume, toggle, load }
+  return { timeline, ready, failed, clock, playing, skip, rate, volume, muted, togglePlay, seek, setSkip, setRate, setVolume, toggle, load }
 }

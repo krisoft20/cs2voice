@@ -7,10 +7,12 @@
 
 namespace dbg {
     FILE* g_file = nullptr;
-    uint64_t g_start = 0;
+    LARGE_INTEGER g_start = {};
+    LARGE_INTEGER g_freq = {};
 
     bool init(const std::string& path) {
-        g_start = GetTickCount64();
+        QueryPerformanceFrequency(&g_freq);
+        QueryPerformanceCounter(&g_start);
         g_file = _fsopen(path.c_str(), "w", _SH_DENYWR);
         return g_file != nullptr;
     }
@@ -23,7 +25,13 @@ namespace dbg {
 
     void print(const char* fmt, ...) {
         char line[1024];
-        int head = snprintf(line, sizeof(line), "%6llu ", (unsigned long long)(GetTickCount64() - g_start));
+        LARGE_INTEGER now;
+        QueryPerformanceCounter(&now);
+        if (!g_freq.QuadPart) {
+            g_start = now;
+            QueryPerformanceFrequency(&g_freq);
+        }
+        int head = snprintf(line, sizeof(line), "%6llu ", (unsigned long long)((now.QuadPart - g_start.QuadPart) * 1000 / g_freq.QuadPart));
         va_list args;
         va_start(args, fmt);
         int n = vsnprintf(line + head, sizeof(line) - head - 2, fmt, args);

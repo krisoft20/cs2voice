@@ -40,13 +40,24 @@ export function Avatar(props: { url?: string; name: string; color?: number }) {
   return <span className={`avatar none${pc}`} style={style}>{(props.name || '?').slice(0, 1).toUpperCase()}</span>
 }
 
+const ratingFormats = new Map<string, Intl.NumberFormat>()
+
+const ratingFormat = (lang: string) => {
+  let f = ratingFormats.get(lang)
+  if (!f) {
+    f = new Intl.NumberFormat(lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    ratingFormats.set(lang, f)
+  }
+  return f
+}
+
 export function RatingChip(props: { value: number | null }) {
   const { lang } = useUi()
   const v = props.value
   if (v === null) return <span className="rchip">–</span>
   return (
     <span className={`rchip ${ratingTier(v)}`}>
-      {new Intl.NumberFormat(lang, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v)}
+      {ratingFormat(lang).format(v)}
       <i style={{ width: `${Math.max(8, Math.min(100, v * 50))}%` }} />
     </span>
   )

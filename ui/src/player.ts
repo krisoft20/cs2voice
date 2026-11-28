@@ -6,16 +6,19 @@ const SKIP_BEFORE = 0.4
 const AHEAD = 20
 const BEHIND = 5
 const KEEP = 60
+const FADE = 0.012
+
+type Graph = { ctx: AudioContext; master: GainNode; gains: GainNode[] }
 
 export type Player = {
-  ctx: AudioContext
+  graph: Graph | null
   voice: Voice
-  gains: GainNode[]
-  master: GainNode
+  volume: number
+  audible: boolean[]
   playing: boolean
   from: number
   startedAt: number
-  sources: AudioBufferSourceNode[]
+  sources: { src: AudioBufferSourceNode; fade: GainNode }[]
   started: Set<Spurt>
   load: (list: Spurt[]) => Promise<void>
   skipSilence: boolean
@@ -24,28 +27,50 @@ export type Player = {
 
 let shared: AudioContext | null = null
 
-export const create = (voice: Voice, load: (list: Spurt[]) => Promise<void>): Player => {
+export const create = (voice: Voice, load: (list: Spurt[]) => Promise<void>): Player => ({
+  graph: null,
+  voice,
+  volume: 1,
+  audible: voice.speakers.map(() => true),
+  playing: false,
+  from: 0,
+  startedAt: 0,
+  sources: [],
+  started: new Set(),
+  load,
+  skipSilence: false,
+  rate: 1,
+})
+
+const graph = (p: Player): Graph => {
+  if (p.graph) return p.graph
   shared ??= new AudioContext({ sampleRate: 48000 })
   const ctx = shared
   const master = ctx.createGain()
+  master.gain.value = p.volume
   master.connect(ctx.destination)
-  const gains = voice.speakers.map(() => {
+  const gains = p.audible.map(on => {
     const g = ctx.createGain()
+    g.gain.value = on ? 1 : 0
     g.connect(master)
     return g
   })
-  return { ctx, voice, gains, master, playing: false, from: 0, startedAt: 0, sources: [], started: new Set(), load, skipSilence: false, rate: 1 }
+  p.graph = { ctx, master, gains }
+  return p.graph
 }
 
-export const now = (p: Player) => (p.playing ? p.from + (p.ctx.currentTime - p.startedAt) * p.rate : p.from)
+export const now = (p: Player) => (p.playing ? p.from + (graph(p).ctx.currentTime - p.startedAt) * p.rate : p.from)
 
 const stopSources = (p: Player) => {
-  for (const s of p.sources) {
-    s.onended = null
+  const t = p.graph ? p.graph.ctx.currentTime : 0
+  for (const { src, fade } of p.sources) {
+    src.onended = () => fade.disconnect()
+    fade.gain.setValueAtTime(1, t)
+    fade.gain.linearRampToValueAtTime(0, t + FADE)
     try {
-      s.stop()
+      src.stop(t + FADE)
     } catch {
-      continue
+      fade.disconnect()
     }
   }
   p.sources = []
@@ -55,18 +80,23 @@ const stopSources = (p: Player) => {
 const start = (p: Player, s: Spurt) => {
   const at = now(p)
   if (s.end <= at || p.started.has(s)) return
-  const buffer = bufferOf(s, p.ctx)
+  const { ctx, gains } = graph(p)
+  const buffer = bufferOf(s, ctx)
   if (!buffer) return
-  const src = p.ctx.createBufferSource()
+  const src = ctx.createBufferSource()
   src.buffer = buffer
   src.playbackRate.value = p.rate
-  src.connect(p.gains[s.speaker])
+  const fade = ctx.createGain()
+  src.connect(fade)
+  fade.connect(gains[s.speaker])
   const when = p.startedAt + (s.start - p.from) / p.rate
-  src.start(Math.max(when, p.ctx.currentTime), Math.max(0, (p.ctx.currentTime - when) * p.rate))
+  src.start(Math.max(when, ctx.currentTime), Math.max(0, (ctx.currentTime - when) * p.rate))
+  const playing = { src, fade }
   src.onended = () => {
-    p.sources = p.sources.filter(x => x !== src)
+    fade.disconnect()
+    p.sources = p.sources.filter(x => x !== playing)
   }
-  p.sources.push(src)
+  p.sources.push(playing)
   p.started.add(s)
 }
 
@@ -95,10 +125,11 @@ const trim = (p: Player, at: number) => {
 
 export const play = (p: Player, from = now(p)) => {
   stopSources(p)
-  void p.ctx.resume()
+  const { ctx } = graph(p)
+  void ctx.resume()
   p.playing = true
   p.from = Math.min(Math.max(0, from), p.voice.length)
-  p.startedAt = p.ctx.currentTime + LEAD
+  p.startedAt = ctx.currentTime + LEAD
   fill(p)
 }
 
@@ -118,7 +149,8 @@ export const seek = (p: Player, to: number) => {
 }
 
 export const setVolume = (p: Player, volume: number) => {
-  p.master.gain.setTargetAtTime(volume, p.ctx.currentTime, 0.02)
+  p.volume = volume
+  if (p.graph) p.graph.master.gain.setTargetAtTime(volume, p.graph.ctx.currentTime, 0.02)
 }
 
 export const setRate = (p: Player, rate: number) => {
@@ -129,7 +161,8 @@ export const setRate = (p: Player, rate: number) => {
 }
 
 export const setAudible = (p: Player, speaker: number, on: boolean) => {
-  p.gains[speaker].gain.setTargetAtTime(on ? 1 : 0, p.ctx.currentTime, 0.02)
+  p.audible[speaker] = on
+  if (p.graph) p.graph.gains[speaker].gain.setTargetAtTime(on ? 1 : 0, p.graph.ctx.currentTime, 0.02)
 }
 
 export const talking = (p: Player, at: number) => p.voice.spurts.filter(s => s.start <= at && s.end > at).map(s => s.speaker)
@@ -157,5 +190,5 @@ export const tick = (p: Player, audible: (speaker: number) => boolean) => {
 
 export const destroy = (p: Player) => {
   stopSources(p)
-  p.master.disconnect()
+  p.graph?.master.disconnect()
 }

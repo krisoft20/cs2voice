@@ -2,18 +2,19 @@
 
 #include <tlhelp32.h>
 
-#include "bridge/gsi.h"
-#include "bridge/history.h"
+#include "analysis/perfs.h"
 #include "bridge/jobs.h"
-#include "bridge/matches.h"
-#include "bridge/perfs.h"
-#include "bridge/profiles.h"
+#include "cs2/gsi.h"
 #include "dbg.h"
 #include "demos/reader.h"
 #include "json/json.h"
+#include "online/profiles.h"
 #include "parser/demo/zstdx.h"
 #include "platform/crash.h"
 #include "platform/window.h"
+#include "records/history.h"
+#include "records/matches.h"
+#include "store/store.h"
 #include "text.h"
 
 namespace jobs {
@@ -50,7 +51,9 @@ namespace jobs {
     std::atomic<bool> g_quit = false;
     std::string g_urgent;
     std::wstring g_cache_path;
-    bool g_dirty = false;
+    store::db_t* g_db = nullptr;
+    const uint8_t K_ROSTER = 1;
+    int g_puts = 0;
     uint64_t g_game_checked = 0;
     bool g_game_running = false;
     int g_hold = 0;
@@ -155,7 +158,41 @@ namespace jobs {
         return j;
     }
 
-    void load() {
+    bool parse_line(std::string line, bool versioned, int old_version, std::string& path, entry_t& e) {
+        e.version = old_version;
+        if (versioned) {
+            size_t v = line.find('\t');
+            if (v == std::string::npos)
+                return false;
+            e.version = atoi(line.substr(0, v).c_str());
+            line = line.substr(v + 1);
+        }
+        size_t a = line.find('\t'), b = a == std::string::npos ? a : line.find('\t', a + 1),
+               c = b == std::string::npos ? b : line.find('\t', b + 1);
+        if (c == std::string::npos || line.compare(c + 1, 16, "{\"type\":\"roster\"") != 0)
+            return false;
+        e.size = strtoull(line.substr(0, a).c_str(), nullptr, 10);
+        e.mtime = strtoll(line.substr(a + 1, b - a - 1).c_str(), nullptr, 10);
+        e.json = line.substr(c + 1);
+        path = line.substr(b + 1, c - b - 1);
+        return true;
+    }
+
+    std::string line_of(const std::string& path, const entry_t& e) {
+        return std::to_string(e.version) + "\t" + std::to_string(e.size) + "\t" + std::to_string(e.mtime) + "\t" + path + "\t" + e.json;
+    }
+
+    void put(const std::string& path, const entry_t& e) {
+        if (!g_db)
+            return;
+        std::string line = line_of(path, e);
+        store::put(g_db, store::key(path), K_ROSTER, (uint16_t)e.version, line.data(), (uint32_t)line.size());
+        std::string err;
+        if (++g_puts % 32 == 0)
+            store::tidy(g_db, err);
+    }
+
+    void load_text() {
         FILE* f = _wfopen(g_cache_path.c_str(), L"rb");
         if (!f)
             return;
@@ -171,51 +208,62 @@ namespace jobs {
         bool versioned = data.compare(0, at, CACHE_FORMAT) == 0;
         int old_version = data[0] == 'v' ? atoi(data.c_str() + 1) : 0;
         at++;
-        int stale = 0;
         while (at < data.size()) {
             size_t end = data.find('\n', at);
             if (end == std::string::npos)
                 end = data.size();
-            std::string line = data.substr(at, end - at);
-            at = end + 1;
+            std::string path;
             entry_t e;
-            e.version = old_version;
-            if (versioned) {
-                size_t v = line.find('\t');
-                if (v == std::string::npos)
-                    continue;
-                e.version = atoi(line.substr(0, v).c_str());
-                line = line.substr(v + 1);
-            }
-            size_t a = line.find('\t'), b = a == std::string::npos ? a : line.find('\t', a + 1),
-                   c = b == std::string::npos ? b : line.find('\t', b + 1);
-            if (c == std::string::npos || line.compare(c + 1, 16, "{\"type\":\"roster\"") != 0)
-                continue;
-            e.size = strtoull(line.substr(0, a).c_str(), nullptr, 10);
-            e.mtime = strtoll(line.substr(a + 1, b - a - 1).c_str(), nullptr, 10);
-            e.json = line.substr(c + 1);
-            stale += e.version != DATA_VERSION;
-            g_cache[line.substr(b + 1, c - b - 1)] = e;
+            if (parse_line(data.substr(at, end - at), versioned, old_version, path, e))
+                g_cache[path] = e;
+            at = end + 1;
         }
-        dbg::print("[jobs] %zu cached demos, %d stale", g_cache.size(), stale);
     }
 
-    void save() {
-        FILE* f = _wfopen(g_cache_path.c_str(), L"wb");
-        if (!f)
+    void load() {
+        std::wstring dir = g_cache_path.substr(0, g_cache_path.find_last_of(L"\\/"));
+        std::string err;
+        g_db = store::open(dir + L"\\rosters.db", false, err);
+        if (!g_db) {
+            dbg::print("[jobs] cant open rosters.db: %s, cache stays in memory", err.c_str());
+            load_text();
             return;
-        fprintf(f, "%s\n", CACHE_FORMAT);
+        }
+        store::info_t info = store::info(g_db);
+        if (info.repaired)
+            dbg::print("[jobs] rosters.db was damaged, %llu bad records left out, copy kept as rosters.db.bad", (unsigned long long)info.bad_records);
+        if (info.records == 0 && GetFileAttributesW(g_cache_path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            load_text();
+            for (const auto& [path, e] : g_cache)
+                put(path, e);
+            bool ok = store::flush(g_db) && store::info(g_db).records == g_cache.size();
+            if (ok)
+                MoveFileExW(g_cache_path.c_str(), (g_cache_path + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
+            dbg::print("[jobs] moved %zu cached demos from cache.txt%s", g_cache.size(), ok ? ", old file kept as cache.txt.old" : ", FAILED, cache.txt left");
+        } else {
+            store::each(g_db, K_ROSTER, [](const store::rec_t& r) {
+                std::string path;
+                entry_t e;
+                if (parse_line(std::string((const char*)r.data, r.size), true, 0, path, e))
+                    g_cache[path] = e;
+            });
+        }
+        int stale = 0;
         for (const auto& [path, e] : g_cache)
-            fprintf(f, "%d\t%llu\t%lld\t%s\t%s\n", e.version, (unsigned long long)e.size, (long long)e.mtime, path.c_str(), e.json.c_str());
-        fclose(f);
+            stale += e.version != DATA_VERSION;
+        dbg::print("[jobs] %zu cached demos, %d stale", g_cache.size(), stale);
     }
 
     void clear() {
         std::lock_guard<std::mutex> lock(g_mu);
         dbg::print("[jobs] cache cleared, %zu demos dropped", g_cache.size());
+        if (g_db) {
+            for (const auto& [path, e] : g_cache)
+                store::remove(g_db, store::key(path), K_ROSTER);
+            std::string err;
+            store::compact(g_db, err);
+        }
         g_cache.clear();
-        save();
-        g_dirty = false;
     }
 
     bool present(const std::string& path) {
@@ -226,9 +274,13 @@ namespace jobs {
         std::lock_guard<std::mutex> lock(g_mu);
         size_t n = 0;
         for (const std::string& p : paths)
-            n += g_cache.erase(p);
-        if (n)
-            save();
+            if (g_cache.erase(p) && g_db) {
+                store::remove(g_db, store::key(p), K_ROSTER);
+                n++;
+            }
+        std::string err;
+        if (n && g_db)
+            store::tidy(g_db, err);
     }
 
     void on_early(const roster_t& r, void* user) {
@@ -339,11 +391,7 @@ namespace jobs {
                     if (fresh(f, true) || !present(f.path))
                         continue;
                     g_cache[f.path] = entry_t{f.size, f.mtime, j, DATA_VERSION};
-                    g_dirty = true;
-                    if (g_quick.empty()) {
-                        save();
-                        g_dirty = false;
-                    }
+                    put(f.path, g_cache[f.path]);
                 }
                 dbg::print("[jobs] %s %s in %llu ms", f.name.c_str(), r.ended ? "score" : "teams", (unsigned long long)(GetTickCount64() - t0));
                 window::post_json(j);
@@ -375,8 +423,7 @@ namespace jobs {
                 std::lock_guard<std::mutex> lock(g_mu);
                 if (present(f.path)) {
                     g_cache[f.path] = entry_t{f.size, f.mtime, j, DATA_VERSION};
-                    save();
-                    g_dirty = false;
+                    put(f.path, g_cache[f.path]);
                 }
             }
             finish(me);
@@ -437,13 +484,16 @@ namespace jobs {
             g_quit = true;
             for (worker_t& w : g_workers)
                 w.cancel = true;
-            if (g_dirty)
-                save();
         }
         g_cv.notify_all();
         for (worker_t& w : g_workers)
             if (w.thread.joinable())
                 w.thread.join();
+        if (g_db) {
+            store::flush(g_db);
+            store::close(g_db);
+            g_db = nullptr;
+        }
     }
 
     void want(const demo_file_t& f, bool urgent, bool quick) {
@@ -564,5 +614,13 @@ namespace jobs {
         }
         out = talk::talkers(r);
         return !out.empty();
+    }
+
+    bool snapshot(const std::wstring& path, std::string& err) {
+        if (!g_db) {
+            err = "no cache store";
+            return false;
+        }
+        return store::copy_to(g_db, path, err);
     }
 }

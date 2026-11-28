@@ -4,7 +4,7 @@ import { send } from './bridge'
 import { Avatar, colorStyle, playerColor, remember, remembered, useUi } from './common'
 import { Icon, Strip, reasonOf } from './Details'
 import { GRENADES, itemIcon, itemName, weaponIcon } from './items'
-import type { Playback } from './playback'
+import { usePlayhead, type Playback } from './playback'
 import { sideOf as teamSide } from './Summary'
 import { nadeAt, pathOf, spotAt, stockAt, type Death, type Nade, type Spot, type Throw, type Track, type TrackRound } from './trackdata'
 import { teamLabels } from './voice'
@@ -90,7 +90,7 @@ export function Radar(props: { roster: Roster; track: Track | null; err?: string
   const [box, setBox] = useState({ w: 1, h: 1 })
   const stage = useRef<HTMLDivElement | null>(null)
   const drag = useRef<{ x: number; y: number; view: View; moved: boolean } | null>(null)
-  const at = pb.at
+  const at = usePlayhead(pb)
 
   useEffect(() => {
     if (!icons) send({ type: 'icons' })

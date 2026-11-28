@@ -16,4 +16,4 @@ Each language is one file in `ui/src/lang/`. Copy `en.ts`, translate the values,
 
 ## Code
 
-Build steps are in the README. Keep pull requests small and about one thing. Match the style of the code around your change. Run `build.cmd check` before you send it.
+Build steps are in [BUILDING.md](BUILDING.md). Keep pull requests small and about one thing. Match the style of the code around your change. Run `build.cmd check` before you send it.

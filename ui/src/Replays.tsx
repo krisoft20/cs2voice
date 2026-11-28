@@ -83,7 +83,7 @@ const GOOD_SHARE = 0.75
 const HL_KINDS: Kind[] = ['kill', 'assist', 'death', 'bomb', 'mark']
 const HL_DEFAULT: Kind[] = ['kill', 'assist', 'bomb', 'mark']
 const HL_LABEL = { kill: 'replayHlKill', assist: 'replayHlAssist', death: 'replayHlDeath', bomb: 'replayHlBomb', mark: 'replayHlMark' } as const
-const RATE_STOPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]
+const RATE_STOPS = [0, 0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4]
 const SKIP = 5
 const GLYPHS: Record<string, string> = { kill: 'hud_deathnotice_domination', death: 'icons_ui_kill', bomb: 'icons_equipment_c4' }
 
@@ -1152,8 +1152,9 @@ const preciseClock = (secs: number) => {
   return `${m}:${(s - m * 60).toFixed(3).padStart(6, '0')}`
 }
 
-function RateSlider(props: { value: number; onChange: (v: number) => void; title: string }) {
-  const { value, onChange, title } = props
+// The first stop is 0: dragging there pauses, any other stop plays at that speed.
+function RateSlider(props: { value: number; onChange: (v: number) => void; title: string; pauseText: string }) {
+  const { value, onChange, title, pauseText } = props
   const i = rateIndex(value)
   const last = RATE_STOPS.length - 1
   return (
@@ -1176,7 +1177,7 @@ function RateSlider(props: { value: number; onChange: (v: number) => void; title
           style={{ ['--v' as string]: `${(i / last) * 100}%` }}
         />
       </span>
-      <b className={value === 1 ? '' : 'off'}>{rateText(value)}</b>
+      <b className={value === 1 ? '' : 'off'}>{value === 0 ? pauseText : rateText(value)}</b>
     </span>
   )
 }
@@ -1350,7 +1351,7 @@ export function ReplayView(props: {
   const roundBox = useRef<HTMLSpanElement>(null)
   const [volume, setVolume] = useState(() => Number(stored('replayVolume') ?? '1'))
   const [muted, setMuted] = useState(false)
-  const [rate, setRate] = useState(() => RATE_STOPS[rateIndex(Number(stored('replayRate') ?? '1') || 1)])
+  const [rate, setRate] = useState(() => RATE_STOPS[rateIndex(Number(stored('replayRate') ?? '1') || 1)] || 1)
   const playable = !!m.video && m.codec === 'hevc'
   const playing = player?.state === 'playing'
 
@@ -1603,7 +1604,7 @@ export function ReplayView(props: {
       else if (e.key === 'ArrowRight') seek(now + SKIP)
       else if (e.key === ',') frame(-1)
       else if (e.key === '.') frame(1)
-      else if (e.key === '<') setRate(v => rateStep(v, -1))
+      else if (e.key === '<') setRate(v => rateStep(v, -1) || RATE_STOPS[1])
       else if (e.key === '>') setRate(v => rateStep(v, 1))
       else if (e.key === 'i' || e.key === 'I') setRange(r => [now, Math.max(now + 0.5, r?.[1] ?? now + CLIP_AFTER)])
       else if (e.key === 'o' || e.key === 'O') setRange(r => [Math.min(now - 0.5, r?.[0] ?? now - CLIP_BEFORE), now])
@@ -1643,7 +1644,7 @@ export function ReplayView(props: {
     const px = Math.min(width, Math.max(0, x(t)))
     if (fillEl.current) fillEl.current.style.transform = `scaleX(${width ? px / width : 0})`
     if (knobEl.current) knobEl.current.style.transform = `translateX(${px}px)`
-    const text = playing ? clock(t - at) : preciseClock(t - at)
+    const text = clock(t - at)
     if (timeEl.current && timeEl.current.textContent !== text) timeEl.current.textContent = text
     clipTicker.current?.(t)
     talkSync.current?.(t)
@@ -2073,7 +2074,16 @@ export function ReplayView(props: {
                   <small>{Math.round((muted ? 0 : volume) * 100)}</small>
                 </span>
               </span>
-              <RateSlider value={rate} onChange={setRate} title={t('replaySpeed')} />
+              <RateSlider
+                value={playing ? rate : 0}
+                onChange={v => {
+                  if (v === 0) return send({ type: 'player_pause' })
+                  setRate(v)
+                  if (!playing && playable) send({ type: 'player_play' })
+                }}
+                title={t('replaySpeed')}
+                pauseText={t('pause')}
+              />
               <span className="rp-time" title={`${t('replayPrevFrame')}, ${t('replayNextFrame')}`}>
                 <span ref={timeEl} />
                 <i>/ {clock(to - at)}</i>

@@ -5,32 +5,37 @@
 #include <shobjidl.h>
 #include <wincrypt.h>
 
+#include "analysis/perfs.h"
+#include "analysis/tracks.h"
+#include "analysis/voices.h"
 #include "bridge/bridge.h"
-#include "bridge/clips.h"
-#include "bridge/faceit.h"
-#include "bridge/gsi.h"
-#include "bridge/history.h"
-#include "bridge/inventory.h"
 #include "bridge/jobs.h"
-#include "bridge/launch.h"
-#include "bridge/maps.h"
-#include "bridge/matches.h"
-#include "bridge/perfs.h"
-#include "bridge/profiles.h"
-#include "bridge/replays.h"
-#include "bridge/tracks.h"
-#include "bridge/update.h"
-#include "bridge/voices.h"
-#include "bridge/watch.h"
-#include "player/audio.h"
-#include "player/exporter.h"
-#include "player/player.h"
+#include "cs2/gsi.h"
+#include "cs2/launch.h"
+#include "cs2/maps.h"
 #include "dbg.h"
 #include "demos/finder.h"
+#include "files/downloads.h"
+#include "files/update.h"
+#include "files/watch.h"
 #include "json/json.h"
+#include "media/clips.h"
+#include "media/replays.h"
+#include "online/faceit.h"
+#include "online/inventory.h"
+#include "online/profiles.h"
 #include "platform/files.h"
 #include "platform/setup.h"
 #include "platform/window.h"
+#include "player/audio.h"
+#include "player/exporter.h"
+#include "player/player.h"
+#include "records/backup.h"
+#include "records/history.h"
+#include "records/matches.h"
+#include "servers/community.h"
+#include "servers/providers.h"
+#include "servers/regions.h"
 #include "text.h"
 #include "web/web.h"
 
@@ -289,6 +294,45 @@ namespace bridge {
         watch::init(all_folders());
     }
 
+    void queue_files(const std::vector<demo_file_t>& files) {
+        std::vector<std::string> infos;
+        bool all = true;
+        for (const demo_file_t& f : files) {
+            std::string info;
+            bool stale = false;
+            bool full = false;
+            bool have = jobs::cached(f, info, stale, &full);
+            if (!have || (!full && info.find("\"voice_known\":true") == std::string::npos)) {
+                jobs::want(f, false, true);
+                all = false;
+            }
+            if (!have || !full || stale)
+                jobs::want(f, false, false);
+            perfs::queue(f);
+            if (have)
+                infos.push_back(std::move(info));
+        }
+        bool keep = all && !files.empty();
+        dbg::print("[t] demos queued");
+        std::thread([infos = std::move(infos), keep] {
+            std::vector<std::string> ids;
+            for (const std::string& info : infos) {
+                json_t r;
+                std::string err;
+                if (json::parse(info, r, err))
+                    if (const json_t* ps = json::at(r, "players"); ps && ps->kind == jk_arr)
+                        for (const json_t& p : ps->arr)
+                            ids.push_back(json::str(json::at(p, "steamid")));
+            }
+            window::on_ui([ids = std::move(ids), keep] {
+                dbg::print("[t] demo players ready");
+                if (keep)
+                    profiles::keep(ids);
+                profiles::want(ids, false);
+            });
+        }).detach();
+    }
+
     void rescan() {
         finder::scan(all_folders(), g_files);
         dbg::print("[bridge] %zu demos found", g_files.size());
@@ -311,31 +355,10 @@ namespace bridge {
             j += "}";
         }
         j += "]}";
+        dbg::print("[t] demos json %zu bytes", j.size());
         web::post(j);
-        std::vector<std::string> ids;
-        bool all = true;
-        for (const demo_file_t& f : g_files) {
-            std::string info, err;
-            json_t r;
-            bool stale = false;
-            bool full = false;
-            bool have = jobs::cached(f, info, stale, &full);
-            if (!have || (!full && info.find("\"voice_known\":true") == std::string::npos)) {
-                jobs::want(f, false, true);
-                all = false;
-            }
-            if (!have || !full || stale)
-                jobs::want(f, false, false);
-            perfs::queue(f);
-            if (have && json::parse(info, r, err)) {
-                if (const json_t* ps = json::at(r, "players"); ps && ps->kind == jk_arr)
-                    for (const json_t& p : ps->arr)
-                        ids.push_back(json::str(json::at(p, "steamid")));
-            }
-        }
-        if (all && !g_files.empty())
-            profiles::keep(ids);
-        profiles::want(ids, false);
+        dbg::print("[t] demos posted");
+        queue_files(g_files);
     }
 
     const demo_file_t* file_of(const std::string& path) {
@@ -388,6 +411,19 @@ namespace bridge {
         return out;
     }
 
+    std::string pick_open(const wchar_t* kind, const wchar_t* ext) {
+        IFileOpenDialog* dlg = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
+            return {};
+        std::wstring spec = std::wstring(L"*.") + ext;
+        COMDLG_FILTERSPEC types[] = {{kind, spec.c_str()}};
+        dlg->SetFileTypes(1, types);
+        DWORD opts = 0;
+        dlg->GetOptions(&opts);
+        dlg->SetOptions(opts | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
+        return show(dlg);
+    }
+
     std::string pick_folder() {
         IFileOpenDialog* dlg = nullptr;
         if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
@@ -398,13 +434,14 @@ namespace bridge {
         return show(dlg);
     }
 
-    std::string pick_save(const std::string& name) {
+    std::string pick_save(const std::string& name, const wchar_t* kind = L"WAV", const wchar_t* ext = L"wav") {
         IFileSaveDialog* dlg = nullptr;
         if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg))))
             return {};
-        COMDLG_FILTERSPEC types[] = {{L"WAV", L"*.wav"}};
+        std::wstring spec = std::wstring(L"*.") + ext;
+        COMDLG_FILTERSPEC types[] = {{kind, spec.c_str()}};
         dlg->SetFileTypes(1, types);
-        dlg->SetDefaultExtension(L"wav");
+        dlg->SetDefaultExtension(ext);
         std::wstring w = text::wide(name);
         for (wchar_t& c : w)
             if (wcschr(L"\\/:*?\"<>|", c))
@@ -465,7 +502,7 @@ namespace bridge {
 
     void send_storage() {
         const wchar_t* parts[][2] = {{L"play", L"unpacked"}, {L"avatars", L"avatars"}, {L"maps", L"maps"}, {L"replays", L"replays"}, {L"webview", L"webview"}};
-        uint64_t results = file_size(g_data + L"\\cache.txt") + file_size(g_data + L"\\profiles.txt") + file_size(g_data + L"\\perfs.txt");
+        uint64_t results = file_size(g_data + L"\\rosters.db") + file_size(g_data + L"\\profiles.txt") + file_size(g_data + L"\\perfs.db");
         int stored = 3;
         results += dir_size(g_data + L"\\tracks", stored);
         std::string j = "{\"type\":\"storage\",\"items\":[{\"key\":\"results\",\"bytes\":" + std::to_string(results) + ",\"files\":" + std::to_string(stored) + "},";
@@ -626,20 +663,37 @@ namespace bridge {
         g_data = data_dir;
         g_settings = data_dir + L"\\settings.txt";
         g_opened_path = data_dir + L"\\opened.txt";
+        backup::apply_pending(data_dir);
+        dbg::print("[t] backup::apply_pending");
+        backup::init(data_dir);
+        dbg::print("[t] backup::init");
         load_settings();
+        dbg::print("[t] load_settings");
         launch::set_talk(g_talk, g_talk_style, g_talk_lead, g_talk_min, g_talk_refresh);
+        dbg::print("[t] launch::set_talk");
         if (g_close != "tray" && g_close != "quit")
             g_close = "ask";
         window::set_close(g_close);
+        dbg::print("[t] window::set_close");
         load_opened();
+        dbg::print("[t] load_opened");
         update::tidy();
+        dbg::print("[t] update::tidy");
         setup::refresh();
+        dbg::print("[t] setup::refresh");
         finder::default_folders(g_defaults);
+        dbg::print("[t] finder::default_folders");
+        downloads::init(data_dir);
+        dbg::print("[t] downloads::init");
+        g_defaults.push_back(downloads::folder());
         for (const std::string& f : g_defaults)
             dbg::print("[bridge] folder %s", f.c_str());
         profiles::init(data_dir + L"\\profiles.txt", data_dir + L"\\avatars");
+        dbg::print("[t] profiles::init");
         profiles::set_online(g_steam);
+        dbg::print("[t] profiles::set_online");
         faceit::init(data_dir + L"\\faceit.txt");
+        dbg::print("[t] faceit::init");
         bool known = history::init(data_dir + L"\\history.txt");
         if (!jobs::init(data_dir + L"\\cache.txt"))
             return false;
@@ -648,14 +702,26 @@ namespace bridge {
         if (!matches::init(data_dir + L"\\matches.txt"))
             jobs::seed_matches();
         maps::init(data_dir + L"\\maps");
+        dbg::print("[t] maps::init");
         inventory::init(data_dir + L"\\maps\\econ");
+        dbg::print("[t] inventory::init");
         voices::init();
+        dbg::print("[t] voices::init");
         tracks::init(data_dir + L"\\tracks");
+        dbg::print("[t] tracks::init");
         perfs::init(data_dir + L"\\perfs.txt");
+        dbg::print("[t] perfs::init");
         launch::init(data_dir + L"\\play");
+        dbg::print("[t] launch::init");
         replays::init(data_dir + L"\\replays");
+        dbg::print("[t] replays::init");
         gsi::init();
+        dbg::print("[t] gsi::init");
         clips::init(data_dir);
+        dbg::print("[t] clips::init");
+        community::init(data_dir);
+        providers::init();
+        regions::init(data_dir);
         return watch::init(all_folders());
     }
 
@@ -667,10 +733,15 @@ namespace bridge {
         tracks::cleanup();
         perfs::cleanup();
         launch::cleanup();
+        downloads::cleanup();
+        backup::cleanup();
         gsi::cleanup();
         replays::cleanup();
         exporter::cleanup();
         clips::cleanup();
+        community::cleanup();
+        providers::cleanup();
+        regions::cleanup();
         maps::cleanup();
         jobs::cleanup();
         profiles::cleanup();
@@ -678,15 +749,23 @@ namespace bridge {
     void cmd_ready(const json_t&) {
         dbg::print("[bridge] ui ready");
         send_settings();
+        dbg::print("[t] send_settings");
         if (g_updates)
             update::check();
+        dbg::print("[t] update::check");
         web::post("{\"type\":\"me\",\"steamid\":\"" + std::to_string(finder::current_user()) + "\"}");
+        dbg::print("[t] me");
         web::post(history::json());
+        dbg::print("[t] history");
         web::post(matches::json());
+        dbg::print("[t] matches");
         send_folders();
+        dbg::print("[t] send_folders");
         rescan();
+        dbg::print("[t] rescan");
         for (const std::string& src : launch::fixed_sources())
             web::post("{\"type\":\"fixed\",\"path\":\"" + json::escape(src) + "\",\"ok\":true,\"err\":\"\"}");
+        dbg::print("[t] ready handled");
     }
 
     void cmd_open(const json_t& j) {
@@ -699,6 +778,8 @@ namespace bridge {
 
     void cmd_rescan(const json_t&) {
         rescan();
+        // the refresh button also asks Steam and FACEIT for new demos; a finished download rescans again
+        downloads::check();
     }
 
     void cmd_add_folder(const json_t&) {
@@ -1117,6 +1198,55 @@ namespace bridge {
             ShellExecuteW(window::handle(), L"open", clips::dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     }
 
+    void cmd_servers(const json_t&) {
+        community::refresh();
+    }
+
+    void cmd_server_add(const json_t& j) {
+        community::add(json::str(json::at(j, "text")));
+    }
+
+    void cmd_server_remove(const json_t& j) {
+        community::remove(json::str(json::at(j, "addr")));
+    }
+
+    void cmd_server_steam(const json_t&) {
+        community::import_steam();
+    }
+
+    void cmd_server_join(const json_t& j) {
+        community::join(json::str(json::at(j, "addr")), json::str(json::at(j, "name")));
+    }
+
+    void cmd_server_probe(const json_t& j) {
+        std::vector<std::string> addrs;
+        if (const json_t* a = json::at(j, "addrs"); a && a->kind == jk_arr)
+            for (const json_t& v : a->arr)
+                addrs.push_back(json::str(&v));
+        community::probe(addrs);
+    }
+
+    void cmd_server_history(const json_t&) {
+        community::history();
+    }
+
+    void cmd_explore(const json_t& j) {
+        const json_t* force = json::at(j, "force");
+        providers::refresh(force && force->kind == jk_bool && force->b);
+    }
+
+    void cmd_regions(const json_t&) {
+        regions::refresh();
+    }
+
+    void cmd_regions_block(const json_t& j) {
+        std::vector<std::string> ids;
+        if (const json_t* a = json::at(j, "ids"); a && a->kind == jk_arr)
+            for (const json_t& v : a->arr)
+                ids.push_back(json::str(&v));
+        regions::block(ids);
+    }
+
     void cmd_replay_chunks(const json_t& j) {
         replays::table(json::str(json::at(j, "id")));
     }
@@ -1169,6 +1299,156 @@ namespace bridge {
 
     void cmd_player_rect(const json_t& j) {
         player::place(json::num(json::at(j, "x")), json::num(json::at(j, "y")), json::num(json::at(j, "w")), json::num(json::at(j, "h")));
+    }
+
+    void cmd_site(const json_t& j) {
+        const json_t* on = json::at(j, "on");
+        const json_t* anon = json::at(j, "anon");
+        if (const json_t* lang = json::at(j, "lang"))
+            web::site_lang(json::str(lang));
+        web::site(json::str(json::at(j, "name")), on && on->kind == jk_bool && on->b, anon && anon->kind == jk_bool && anon->b, json::str(json::at(j, "login")), (int)json::num(json::at(j, "x")), (int)json::num(json::at(j, "y")), (int)json::num(json::at(j, "w")),
+                  (int)json::num(json::at(j, "h")));
+    }
+
+    void post_backup(const std::string& state, const std::string& rest = "") {
+        web::post("{\"type\":\"backup\",\"state\":\"" + state + "\"" + rest + "}");
+    }
+
+    bool flag_of(const json_t& j, const char* key) {
+        const json_t* v = json::at(j, key);
+        return v && v->kind == jk_bool && v->b;
+    }
+
+    std::string test_path(const json_t& j) {
+        static const bool dev = wcsstr(GetCommandLineW(), L"--devtools") != nullptr;
+        return dev ? json::str(json::at(j, "test_path")) : "";
+    }
+
+    void cmd_backup_sizes(const json_t&) {
+        post_backup("sizes", ",\"sizes\":" + backup::sizes_json());
+    }
+
+    void cmd_backup_export(const json_t& j) {
+        time_t now = time(nullptr);
+        tm t;
+        localtime_s(&t, &now);
+        char name[64];
+        strftime(name, sizeof(name), "cs2voice backup %Y-%m-%d", &t);
+        std::string path = test_path(j);
+        if (path.empty())
+            path = pick_save(name, L"cs2voice backup", L"cs2vbak");
+        if (path.empty())
+            return;
+        post_backup("working", ",\"what\":\"export\"");
+        backup::start_export(text::wide(path), flag_of(j, "clips"), flag_of(j, "replays"), json::str(json::at(j, "password")), json::str(json::at(j, "hint")));
+    }
+
+    void cmd_backup_import(const json_t& j) {
+        std::string path = test_path(j);
+        if (path.empty())
+            path = pick_open(L"cs2voice backup", L"cs2vbak");
+        if (path.empty())
+            return;
+        backup::peek_t pk;
+        std::string err;
+        if (!backup::peek(text::wide(path), pk, err)) {
+            post_backup("bad", ",\"path\":\"" + json::escape(path) + "\",\"err\":\"" + json::escape(err) + "\"");
+            return;
+        }
+        if (pk.encrypted) {
+            post_backup("locked", ",\"path\":\"" + json::escape(path) + "\",\"hint\":\"" + json::escape(pk.hint) + "\",\"err\":\"\"");
+            return;
+        }
+        post_backup("working", ",\"what\":\"open\"");
+        backup::start_open(text::wide(path), "");
+    }
+
+    void cmd_backup_unlock(const json_t& j) {
+        post_backup("working", ",\"what\":\"open\"");
+        backup::start_open(text::wide(json::str(json::at(j, "path"))), json::str(json::at(j, "password")));
+    }
+
+    void cmd_backup_apply(const json_t& j) {
+        post_backup("working", ",\"what\":\"import\"");
+        backup::start_import(text::wide(json::str(json::at(j, "path"))), json::str(json::at(j, "password")), flag_of(j, "results"), flag_of(j, "clips"),
+                             flag_of(j, "replays"));
+    }
+
+    void cmd_backup_cancel(const json_t&) {
+        backup::cancel();
+    }
+
+    void cmd_backup_restart(const json_t&) {
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring cmd = std::wstring(GetCommandLineW()) + L" --after-update " + std::to_wstring(GetCurrentProcessId());
+        STARTUPINFOW si = {sizeof(si)};
+        PROCESS_INFORMATION pi = {};
+        if (!CreateProcessW(exe, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            post_backup("failed", ",\"err\":\"cant restart\"");
+            return;
+        }
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        window::command("quit");
+    }
+
+    void cmd_downloads(const json_t& j) {
+        const json_t* steam = json::at(j, "steam");
+        const json_t* faceit = json::at(j, "faceit");
+        downloads::set(steam && steam->kind == jk_bool && steam->b, faceit && faceit->kind == jk_bool && faceit->b);
+    }
+
+    void cmd_faceit_fetch(const json_t& j) {
+        downloads::fetch_faceit(json::str(json::at(j, "match")));
+    }
+
+    void cmd_faceit_state(const json_t& j) {
+        std::string id = json::str(json::at(j, "match"));
+        std::string state = json::str(json::at(j, "state"));
+        if (id.size() > 64 || id.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string::npos || state.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos)
+            return;
+        web::site_message("faceit", "cs2v-state:" + id + ":" + state);
+    }
+
+    void cmd_faceit_join(const json_t& j) {
+        web::faceit_join(json::str(json::at(j, "ip")), std::to_string((int)json::num(json::at(j, "port"))));
+    }
+
+    void cmd_faceit_room(const json_t& j) {
+        web::faceit_room(json::str(json::at(j, "match")));
+    }
+
+    void cmd_attention(const json_t& j) {
+        if (GetForegroundWindow() == window::handle() && IsWindowVisible(window::handle()))
+            return;
+        std::string tag = json::str(json::at(j, "tag"));
+        if (tag.find_first_not_of("abcdefghijklmnopqrstuvwxyz") != std::string::npos)
+            return;
+        window::attention(text::wide(json::str(json::at(j, "title"))), text::wide(json::str(json::at(j, "body"))), tag);
+    }
+
+    void cmd_site_warm(const json_t& j) {
+        const json_t* anon = json::at(j, "anon");
+        if (const json_t* lang = json::at(j, "lang"))
+            web::site_lang(json::str(lang));
+        web::site_warm(json::str(json::at(j, "name")), anon && anon->kind == jk_bool && anon->b);
+    }
+
+    void cmd_site_go(const json_t& j) {
+        web::site_go(json::str(json::at(j, "name")), (int)json::num(json::at(j, "delta")));
+    }
+
+    void cmd_site_reload(const json_t& j) {
+        web::site_reload(json::str(json::at(j, "name")));
+    }
+
+    void cmd_site_sign_out(const json_t& j) {
+        web::site_sign_out(json::str(json::at(j, "name")));
+    }
+
+    void cmd_steam_session(const json_t&) {
+        web::steam_session();
     }
 
     typedef void (*cmd_fn_t)(const json_t&);
@@ -1227,6 +1507,16 @@ namespace bridge {
         {"clip_delete", cmd_clip_delete},
         {"clip_rename", cmd_clip_rename},
         {"clip_fav", cmd_clip_fav},
+        {"servers", cmd_servers},
+        {"server_add", cmd_server_add},
+        {"server_remove", cmd_server_remove},
+        {"server_steam", cmd_server_steam},
+        {"server_join", cmd_server_join},
+        {"server_probe", cmd_server_probe},
+        {"server_history", cmd_server_history},
+        {"explore", cmd_explore},
+        {"regions", cmd_regions},
+        {"regions_block", cmd_regions_block},
         {"replay_chunks", cmd_replay_chunks},
         {"replay_delete", cmd_replay_delete},
         {"replay_pin", cmd_replay_pin},
@@ -1240,6 +1530,25 @@ namespace bridge {
         {"player_step", cmd_player_step},
         {"player_volume", cmd_player_volume},
         {"player_rect", cmd_player_rect},
+        {"site", cmd_site},
+        {"steam_session", cmd_steam_session},
+        {"downloads", cmd_downloads},
+        {"backup_sizes", cmd_backup_sizes},
+        {"backup_export", cmd_backup_export},
+        {"backup_import", cmd_backup_import},
+        {"backup_unlock", cmd_backup_unlock},
+        {"backup_apply", cmd_backup_apply},
+        {"backup_cancel", cmd_backup_cancel},
+        {"backup_restart", cmd_backup_restart},
+        {"site_sign_out", cmd_site_sign_out},
+        {"site_reload", cmd_site_reload},
+        {"site_go", cmd_site_go},
+        {"site_warm", cmd_site_warm},
+        {"faceit_fetch", cmd_faceit_fetch},
+        {"faceit_state", cmd_faceit_state},
+        {"faceit_join", cmd_faceit_join},
+        {"faceit_room", cmd_faceit_room},
+        {"attention", cmd_attention},
     };
 
     cmd_fn_t command_for(std::string_view name) {

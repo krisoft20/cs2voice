@@ -11,4 +11,5 @@ namespace compose {
     IDCompositionDevice* device();
     IDCompositionVisual* web_visual();
     IDCompositionVisual* video_visual();
+    IDCompositionVisual* site_visual(int i);
 }

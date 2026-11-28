@@ -19,6 +19,8 @@ namespace window {
     std::string g_close = "ask";
     bool g_asking = false;
     bool g_tray = false;
+    bool g_tray_brief = false;
+    std::string g_balloon;
     bool g_start_tray = false;
     UINT g_taskbar = 0;
     std::wstring g_open_text = L"Open cs2voice";
@@ -58,7 +60,34 @@ namespace window {
         g_tray = false;
     }
 
+    void attention(const std::wstring& title, const std::wstring& body, const std::string& tag) {
+        FLASHWINFO f = {sizeof(f), g_hwnd, FLASHW_TRAY | FLASHW_TIMERNOFG, 3, 0};
+        FlashWindowEx(&f);
+        if (!g_tray) {
+            tray_add();
+            g_tray_brief = g_tray;
+        }
+        if (!g_tray)
+            return;
+        NOTIFYICONDATAW n = {sizeof(n)};
+        n.hWnd = g_hwnd;
+        n.uID = 1;
+        n.uFlags = NIF_INFO;
+        n.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        wcsncpy_s(n.szInfoTitle, title.c_str(), _TRUNCATE);
+        wcsncpy_s(n.szInfo, body.c_str(), _TRUNCATE);
+        g_balloon = tag;
+        Shell_NotifyIconW(NIM_MODIFY, &n);
+    }
+
+    void balloon_gone() {
+        if (g_tray_brief && IsWindowVisible(g_hwnd))
+            tray_remove();
+        g_tray_brief = false;
+    }
+
     void hide() {
+        g_tray_brief = false;
         tray_add();
         ShowWindow(g_hwnd, SW_HIDE);
         dbg::print("[window] hidden to the tray");
@@ -129,7 +158,15 @@ namespace window {
             p->rgrc[0].top = top + (IsZoomed(hwnd) ? frame_y(hwnd) : 0);
             return 0;
         }
+        case WM_SHOWWINDOW:
+            if (lp == 0)
+                web::away(!wp || IsIconic(hwnd));
+            break;
         case WM_SIZE:
+            if (wp == SIZE_MINIMIZED)
+                web::away(true);
+            else if (IsWindowVisible(hwnd))
+                web::away(false);
             web::resize();
             web::post(std::string("{\"type\":\"window\",\"maximized\":") + (IsZoomed(hwnd) ? "true" : "false") + ",\"fullscreen\":" + (g_full ? "true" : "false") + "}");
             return 0;
@@ -171,7 +208,13 @@ namespace window {
             web::post("{\"type\":\"close_ask\"}");
             return 0;
         case WM_TRAY:
-            if (LOWORD(lp) == WM_LBUTTONUP)
+            if (LOWORD(lp) == NIN_BALLOONUSERCLICK) {
+                show();
+                web::post("{\"type\":\"attention_click\",\"tag\":\"" + g_balloon + "\"}");
+                balloon_gone();
+            } else if (LOWORD(lp) == NIN_BALLOONTIMEOUT || LOWORD(lp) == NIN_BALLOONHIDE)
+                balloon_gone();
+            else if (LOWORD(lp) == WM_LBUTTONUP)
                 show();
             else if (LOWORD(lp) == WM_RBUTTONUP)
                 tray_menu();

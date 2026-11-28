@@ -28,5 +28,6 @@ namespace window {
     void set_close(const std::string& mode);
     void start_in_tray();
     void set_menu(const std::wstring& open, const std::wstring& quit);
+    void attention(const std::wstring& title, const std::wstring& body, const std::string& tag);
     bool pump();
 }

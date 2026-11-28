@@ -2,15 +2,19 @@ import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useR
 import type { ReactNode } from 'react'
 import { listen, send, type Clip, type ClipFile, type PlayerState, type ReplayMatch, type CleanupCfg, type SetupInfo, type Demo, type EloHistory, type FaceitPlayer, type Folder, type HistoryMatch, type TrackMatch, type Player, type Profile, type Roster, type Stats, type Storage, type PerfMsg, type PerfRow, type SkinsMsg, type SkinItem } from './bridge'
 import { LANGS, gameLang, resolve, translator, type Key, type Lang, type LangChoice } from './i18n'
-import { BoltIcon, BombIcon, CalendarIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClipIcon, ClockIcon, CloseIcon, CloudIcon, CrownIcon, DemoFileIcon, DiskIcon, DoorIcon, FlameIcon, FolderIcon, FolderPlusIcon, HelpIcon, InfoIcon, LanguageIcon, LockIcon, LogoMark, MicIcon, MicOffIcon, MinusIcon, PlayIcon, PlusIcon, RefreshIcon, SearchIcon, SettingsIcon, ShieldIcon, Speaker, SteamIcon, SunIcon, TargetIcon, DiscordIcon, TrackIcon, TradeIcon, UserMinusIcon, UsersIcon, VideoIcon, WallIcon } from './icons'
+import { BoltIcon, BombIcon, CalendarIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClipIcon, ClockIcon, CloseIcon, CloudIcon, CrownIcon, DemoFileIcon, DiskIcon, DoorIcon, FlameIcon, FolderIcon, FolderPlusIcon, HelpIcon, InfoIcon, LanguageIcon, LockIcon, LogoMark, MicIcon, MicOffIcon, MinusIcon, PlayIcon, PlusIcon, RefreshIcon, SearchIcon, ServerIcon, SettingsIcon, ShieldIcon, Speaker, SteamIcon, SunIcon, TargetIcon, DiscordIcon, TrackIcon, TradeIcon, UserMinusIcon, UsersIcon, VideoIcon, WallIcon, FaceitIcon } from './icons'
 import { Avatar, UiContext, useUi, type Loader, RatingChip } from './common'
 import { decode, draw } from './crosshair'
 import { Check, CleanupCard, CleanupReview, CleanupSettings } from './Cleanup'
 import { planCleanup, signature } from './cleanplan'
 import { DemoList } from './DemoList'
 import { Met, meetings, type Meeting } from './Met'
+import { FoundLayer, SitePage, setSiteChoice, siteChoice, syncDownloads } from './Site'
+import { DemoToast, MatchPill, type LiveMatch, type Toast } from './Live'
+import { BackupSettings, type BackupMsg } from './Backup'
 import { ReplayList, ReplayFirst, ReplayNotice, ReplayView, replayScore, type ReplaysData } from './Replays'
 import { ClipsPage } from './Clips'
+import { ServersPage, serverMessage } from './Servers'
 import { Details } from './Details'
 import { MEASURES, bins, median, rating, type Measure } from './stats'
 import { TrackPage } from './Track'
@@ -24,8 +28,11 @@ import { Voices } from './Voices'
 import { command, length, mapName, masks, sideName, source, teamLabels, when, rounds } from './voice'
 
 
-type Page = 'demos' | 'settings' | 'replays' | 'clips' | 'track'
-type Place = { page: Page; selected: string | null }
+type Page = 'demos' | 'settings' | 'replays' | 'clips' | 'servers' | 'track' | 'faceit' | 'steam'
+type Place = { page: Page; selected: string | null; url?: string }
+
+const REDIRECT_MS = 1500
+const isSite = (p: Page): p is 'faceit' | 'steam' => p === 'faceit' || p === 'steam'
 
 const SPIN_MS = 800
 
@@ -37,6 +44,12 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null)
   const [chosen, setChosen] = useState<Set<number>>(new Set())
   const [copied, setCopied] = useState('')
+  const [liveMatch, setLiveMatch] = useState<LiveMatch | null>(null)
+  const [inMatch, setInMatch] = useState(false)
+  const [found, setFound] = useState(false)
+  const [toast, setToast] = useState<Toast | null>(null)
+  const wantOpen = useRef(new Set<string>())
+  const lastReady = useRef('')
   const [avatars, setAvatars] = useState<Record<string, string>>({})
   const [profiles, setProfiles] = useState<Record<string, Profile>>({})
   const [me, setMe] = useState('')
@@ -75,9 +88,11 @@ export default function App() {
   const [icons, setIcons] = useState(false)
   const unread = useMemo(() => (demos ?? []).filter(d => { const r = rosters[d.path]; return !r || (r.ok && (r.partial || !!r.stale)) }).length, [demos, rosters])
   const [saved, setSaved] = useState('')
+  const [backup, setBackup] = useState<BackupMsg | null>(null)
   const [watch, setWatch] = useState<{ state: string; err?: string } | null>(null)
   const [fixes, setFixes] = useState<Record<string, Fix>>({})
   const [faceit, setFaceit] = useState<Record<string, FaceitPlayer[]>>({})
+  const [steamSession, setSteamSession] = useState(false)
   const [search, setSearch] = useState<string | null>(null)
   const [storage, setStorage] = useState<Storage[]>([])
   const [cleanup, setCleanup] = useState<CleanupCfg>({ mode: 'ask', method: 'recycle', days: 7, copies: true, broken: true, mute: false, snooze: 0, skip: [] })
@@ -88,7 +103,7 @@ export default function App() {
   const [help, setHelp] = useState(false)
   const spinStart = useRef(0)
   const artAsked = useRef(new Set<string>())
-  const [page, setPage] = useState<Page>(location.hash === '#settings' ? 'settings' : location.hash === '#replays' ? 'replays' : location.hash === '#clips' ? 'clips' : location.hash === '#track' ? 'track' : 'demos')
+  const [page, setPage] = useState<Page>(location.hash === '#settings' ? 'settings' : location.hash === '#replays' ? 'replays' : location.hash === '#clips' ? 'clips' : location.hash === '#servers' ? 'servers' : location.hash === '#track' ? 'track' : location.hash === '#faceit' ? 'faceit' : location.hash === '#steam' ? 'steam' : 'demos')
   const [replays, setReplays] = useState<ReplaysData | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const [playerState, setPlayerState] = useState<PlayerState | null>(null)
@@ -154,10 +169,13 @@ export default function App() {
   const [future, setFuture] = useState<Place[]>([])
   const here = useRef<Place>({ page, selected })
   const travelling = useRef(false)
+  const siteUrl = useRef<Record<string, string>>({})
+  const siteTravel = useRef('')
+  const siteAt = useRef(0)
 
   useEffect(() => {
     const prev = here.current
-    const now = { page, selected }
+    const now: Place = { page, selected, url: isSite(page) ? siteUrl.current[page] : undefined }
     here.current = now
     if (travelling.current) {
       travelling.current = false
@@ -174,20 +192,66 @@ export default function App() {
     setPage(to.page)
     setSelected(to.selected)
   }
+  // A step inside the FACEIT or Steam tab goes back inside that site; any other step switches page.
+  const inSite = (to: Place) => isSite(page) && to.page === page && !!to.url && !!here.current.url
   const back = () => {
     const to = past[past.length - 1]
     if (!to) return
     setPast(p => p.slice(0, -1))
     setFuture(f => [here.current, ...f])
-    go(to)
+    if (inSite(to)) {
+      siteTravel.current = page
+      here.current = to
+      send({ type: 'site_go', name: page as 'faceit' | 'steam', delta: -1 })
+    } else go(to)
   }
   const forward = () => {
     const to = future[0]
     if (!to) return
     setFuture(f => f.slice(1))
     setPast(p => [...p, here.current])
-    go(to)
+    if (inSite(to)) {
+      siteTravel.current = page
+      here.current = to
+      send({ type: 'site_go', name: page as 'faceit' | 'steam', delta: 1 })
+    } else go(to)
   }
+  const onSiteNav = (name: string, url: string) => {
+    siteUrl.current[name] = url
+    const cur = here.current
+    if (siteTravel.current === name) {
+      siteTravel.current = ''
+      if (cur.page === name) here.current = { ...cur, url }
+      return
+    }
+    if (cur.page !== name) return
+    if (!cur.url) {
+      here.current = { ...cur, url }
+      return
+    }
+    if (cur.url === url) return
+    const now = performance.now()
+    const quick = now - siteAt.current < REDIRECT_MS
+    siteAt.current = now
+    if (quick) {
+      // redirects right after a click are one step
+      here.current = { ...cur, url }
+      return
+    }
+    const top = past[past.length - 1]
+    if (top && top.page === name && top.url === url) {
+      // the site went back by itself (mouse back button inside the page)
+      setPast(past.slice(0, -1))
+      setFuture(f => [cur, ...f])
+      here.current = top
+      return
+    }
+    setPast(p => [...p.slice(-49), cur])
+    setFuture([])
+    here.current = { ...cur, url }
+  }
+  const siteNavRef = useRef(onSiteNav)
+  siteNavRef.current = onSiteNav
   const navRef = useRef({ back, forward })
   navRef.current = { back, forward }
 
@@ -204,9 +268,20 @@ export default function App() {
 
   const lang = resolve(choice)
   const ui = useMemo(() => ({ t: translator(lang), lang, me, loader }), [lang, me, loader])
+  const tRef = useRef(ui.t)
+  tRef.current = ui.t
+  const demosRef = useRef(demos)
+  demosRef.current = demos
+  const openDemo = useRef((path: string) => {
+    setToast(null)
+    setPage('demos')
+    setSelected(path)
+  })
 
   useEffect(() => {
     listen(m => {
+      if (serverMessage(m)) return
+      if (m.type === 'site_nav') return siteNavRef.current(m.name, m.url)
       if (m.type === 'demos') {
         if (spinStart.current) {
           const left = SPIN_MS - ((performance.now() - spinStart.current) % SPIN_MS)
@@ -238,6 +313,7 @@ export default function App() {
         setProfiles(f => ({ ...f, ...m.items }))
       }
       else if (m.type === 'me') setMe(m.steamid)
+      else if (m.type === 'steam_session') setSteamSession(m.on)
       else if (m.type === 'history') setHistory(Object.fromEntries(m.matches.map(x => [x.key, x])))
       else if (m.type === 'history_add') setHistory(h => ({ ...h, [m.match.key]: m.match }))
       else if (m.type === 'matches') setTracked(Object.fromEntries(m.matches.map(x => [x.key, x])))
@@ -251,6 +327,7 @@ export default function App() {
       else if (m.type === 'econ_img') setEcon(p => new Set(p).add(m.img))
       else if (m.type === 'icons') setIcons(true)
       else if (m.type === 'saved') setSaved(m.path)
+      else if (m.type === 'backup') setBackup(m)
       else if (m.type === 'storage') setStorage(m.items)
       else if (m.type === 'window') {
         setMaximized(m.maximized)
@@ -293,8 +370,42 @@ export default function App() {
         setWatch({ state: m.state, err: m.err })
         if (m.state === 'copied') setTimeout(() => setWatch(w => (w?.state === m.state ? null : w)), 2500)
       }
+      else if (m.type === 'in_match') setInMatch(m.on)
+      else if (m.type === 'faceit_match') setLiveMatch(m.id ? { id: m.id, state: m.state ?? '', map: m.map ?? '', ip: m.ip ?? '', port: m.port ?? 0 } : null)
+      else if (m.type === 'faceit_found') {
+        setFound(m.on)
+        if (m.on) send({ type: 'attention', title: 'FACEIT', body: tRef.current('liveFound'), tag: 'found' })
+      } else if (m.type === 'faceit_open') {
+        const have = (demosRef.current ?? []).find(d => d.path.toLowerCase().includes(m.match))
+        if (have) {
+          send({ type: 'faceit_state', match: m.match, state: 'ready' })
+          openDemo.current(have.path)
+        } else {
+          wantOpen.current.add(m.match)
+          send({ type: 'faceit_state', match: m.match, state: 'getting' })
+          send({ type: 'faceit_fetch', match: m.match })
+        }
+      } else if (m.type === 'demo_ready') {
+        const match = m.id.startsWith('faceit:') ? m.id.slice(7) : ''
+        if (match && (wantOpen.current.delete(match) || m.asked)) {
+          send({ type: 'faceit_state', match, state: 'ready' })
+          openDemo.current(m.path)
+        } else {
+          lastReady.current = m.path
+          setToast({ path: m.path, title: '' })
+          send({ type: 'attention', title: 'cs2voice', body: tRef.current('demoReadyLong'), tag: 'demo' })
+        }
+      } else if (m.type === 'demo_failed') {
+        const match = m.id.startsWith('faceit:') ? m.id.slice(7) : ''
+        if (match && wantOpen.current.delete(match)) send({ type: 'faceit_state', match, state: 'nodemo' })
+      } else if (m.type === 'attention_click') {
+        if (m.tag === 'demo' && lastReady.current) openDemo.current(lastReady.current)
+      }
       else if (m.type === 'faceit') setFaceit(f => ({ ...f, [m.path]: m.players }))
-      else if (m.type === 'faceit_history') setEloHistory({ elo: m.elo, items: m.items })
+      else if (m.type === 'faceit_history') {
+        eloFor.current = m.steamid
+        setEloHistory({ elo: m.elo, items: m.items })
+      }
       else if (m.type === 'fixed') {
         setFixes(f => ({ ...f, [m.path]: m.ok ? { state: 'done' } : { state: 'error', err: m.err } }))
       }
@@ -373,6 +484,21 @@ export default function App() {
   }, [selected, !!rawRoster?.ok])
   const eloAsked = useRef(new Set<string>())
   const [eloHistory, setEloHistory] = useState<EloHistory | null>(null)
+  const eloFor = useRef('')
+  const liveId = liveMatch?.id ?? ''
+  const lastLive = useRef('')
+  useEffect(() => {
+    const was = lastLive.current
+    lastLive.current = liveId
+    if (!was || liveId) return
+    const ask = () => eloFor.current && send({ type: 'faceit_history', steamid: eloFor.current })
+    const soon = setTimeout(ask, 45000)
+    const late = setTimeout(ask, 150000)
+    return () => {
+      clearTimeout(soon)
+      clearTimeout(late)
+    }
+  }, [liveId])
   useEffect(() => {
     if (page !== 'track') return
     const todo = trackList.map(m => m.path).filter(p => knownPaths.has(p) && !faceit[p] && !eloAsked.current.has(p) && /(^|[\\/])1-[0-9a-f]{8}-/i.test(p))
@@ -405,6 +531,25 @@ export default function App() {
     }
   }, [rosters])
 
+  useEffect(syncDownloads, [])
+
+  const siteMap = (name: 'faceit' | 'steam') => {
+    const recent = [...(demos ?? [])].sort((a, b) => b.mtime - a.mtime)
+    const fits = (d: Demo) => {
+      const m = rosters[d.path]?.map
+      return !!m && !!art[m]
+    }
+    const pick = (name === 'faceit' && recent.find(d => fits(d) && !!faceit[d.path]?.length)) || recent.find(fits)
+    return pick ? rosters[pick.path].map : null
+  }
+
+  const closeToast = useCallback(() => setToast(null), [])
+  const toastTitle = (path: string) => {
+    const r = rosters[path]
+    if (!r?.map) return ''
+    return `${mapName(r.map, ui.t)}${r.rounds > 0 ? `  ${r.teams[0].score} : ${r.teams[1].score}` : ''}`
+  }
+
   const pickLang = (c: LangChoice) => {
     setChoice(c)
     send({ type: 'set', key: 'lang', value: c })
@@ -419,16 +564,17 @@ export default function App() {
         onBack={back}
         onForward={forward}
         onHelp={() => setHelp(true)}
+        onReload={page === 'faceit' || page === 'steam' ? () => send({ type: 'site_reload', name: page }) : undefined}
         update={update?.version ?? ''}
         onUpdate={() => setShowUpdate(true)}
-        title={page === 'settings' ? ui.t('settings') : page === 'clips' ? ui.t('clips') : page === 'track' ? ui.t('track') : page === 'replays' ? ((replays && replays.keep >= 0 && replayTitle) || ui.t('replays')) : roster ? `${mapName(roster.map, ui.t)}${(!roster.partial || roster.ended) && roster.rounds > 0 ? `  ${roster.teams[0].score} : ${roster.teams[1].score}` : ''}` : ''}
+        title={page === 'faceit' ? 'FACEIT' : page === 'steam' ? 'Steam' : page === 'settings' ? ui.t('settings') : page === 'clips' ? ui.t('clips') : page === 'servers' ? ui.t('servers') : page === 'track' ? ui.t('track') : page === 'replays' ? ((replays && replays.keep >= 0 && replayTitle) || ui.t('replays')) : roster ? `${mapName(roster.map, ui.t)}${(!roster.partial || roster.ended) && roster.rounds > 0 ? `  ${roster.teams[0].score} : ${roster.teams[1].score}` : ''}` : ''}
         maximized={maximized}
       />
       <div className={`app page-${page}`}>
         <Rail
           page={page}
           onPage={p => {
-            setSettingsCat('general')
+            setSettingsCat(p === 'settings' && (page === 'steam' || page === 'faceit') ? page : 'general')
             setPage(p)
           }}
         />
@@ -493,6 +639,10 @@ export default function App() {
                   met={met}
                   hasMatch={key => !!byKey[key]}
                   openMatch={key => byKey[key] && setSelected(byKey[key])}
+                  openRoom={id => {
+                    send({ type: 'faceit_room', match: id })
+                    setPage('faceit')
+                  }}
                   reading={!!reading[demo.path] || !roster}
                   chosen={chosen}
                   setChosen={setChosen}
@@ -538,6 +688,10 @@ export default function App() {
               setPage('demos')
             }}
           />
+        ) : page === 'faceit' || page === 'steam' ? (
+          <SitePage key={page} name={page} map={siteMap(page)} steam={steamSession} />
+        ) : page === 'servers' ? (
+          <ServersPage art={art} />
         ) : page === 'clips' ? (
           <ClipsPage
             files={clipFiles}
@@ -607,6 +761,7 @@ export default function App() {
         ) : (
           <Settings
             cat={settingsCat}
+            backup={backup}
             version={version}
             steam={steam}
             talk={talk}
@@ -674,6 +829,15 @@ export default function App() {
         )}
       </div>
       </div>
+      {liveMatch && !found && !inMatch && page !== 'faceit' && <MatchPill m={liveMatch} copied={copied} onOpen={() => setPage('faceit')} />}
+      {toast && !found && (
+        <DemoToast
+          toast={{ ...toast, title: toastTitle(toast.path) }}
+          onOpen={() => openDemo.current(toast.path)}
+          onClose={closeToast}
+        />
+      )}
+      {found && <FoundLayer />}
       {help && <Help version={version} onClose={() => setHelp(false)} />}
       {asking && (
         <CloseAsk
@@ -875,8 +1039,10 @@ function TitleBar(props: {
   onBack: () => void
   onForward: () => void
   onHelp: () => void
+  onReload?: () => void
 }) {
   const { t } = useUi()
+  const [turning, setTurning] = useState(0)
   return (
     <header className="titlebar">
       <div className="nav-buttons">
@@ -890,6 +1056,22 @@ function TitleBar(props: {
             <path d="M3 8h10M8.5 3.5L13 8l-4.5 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
+        {props.onReload && (
+          <button
+            className="reload"
+            onClick={() => {
+              setTurning(n => n + 1)
+              props.onReload?.()
+            }}
+            aria-label={t('reloadPage')}
+          >
+            <span key={turning} className={turning ? 'turn' : ''}>
+              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                <path d="M13 8a5 5 0 1 1-1.5-3.55M13 2.5v3h-3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+          </button>
+        )}
       </div>
       <span className="titlebar-title">{props.title}</span>
       <div className="window-buttons">
@@ -931,8 +1113,12 @@ function TitleBar(props: {
 }
 
 function Rail(props: { page: Page; onPage: (p: Page) => void }) {
-  const { t } = useUi()
+  const { t, lang } = useUi()
   const { page, onPage } = props
+  const warmFaceit = () => {
+    const choice = siteChoice('faceit')
+    if (page !== 'faceit' && choice) send({ type: 'site_warm', name: 'faceit', anon: choice === 'out', lang })
+  }
   return (
     <nav className="rail" aria-label="cs2voice">
       <span className="logo" aria-hidden="true">
@@ -953,6 +1139,19 @@ function Rail(props: { page: Page; onPage: (p: Page) => void }) {
       <button className={`rail-btn${page === 'clips' ? ' on' : ''}`} onClick={() => onPage('clips')} aria-label={t('clips')}>
         <ClipIcon />
         <small>{t('clips')}</small>
+      </button>
+      <button className={`rail-btn${page === 'servers' ? ' on' : ''}`} onClick={() => onPage('servers')} aria-label={t('servers')}>
+        <ServerIcon />
+        <small>{t('servers')}</small>
+      </button>
+      <span className="rail-sep" aria-hidden="true" />
+      <button className={`rail-btn${page === 'steam' ? ' on' : ''}`} onClick={() => onPage('steam')} aria-label="Steam">
+        <SteamIcon size={22} />
+        <small>Steam</small>
+      </button>
+      <button className={`rail-btn${page === 'faceit' ? ' on' : ''}`} onClick={() => onPage('faceit')} onMouseEnter={warmFaceit} aria-label="FACEIT">
+        <FaceitIcon />
+        <small>FACEIT</small>
       </button>
       <button className="rail-btn bottom" onClick={() => DISCORD && send({ type: 'open_url', url: DISCORD })} aria-label="Discord">
         <DiscordIcon />
@@ -990,6 +1189,7 @@ function DemoView(props: {
   met: Record<string, Meeting[]>
   hasMatch: (key: string) => boolean
   openMatch: (key: string) => void
+  openRoom: (id: string) => void
   reading: boolean
   chosen: Set<number>
   setChosen: (s: Set<number>) => void
@@ -1012,7 +1212,8 @@ function DemoView(props: {
   onFix: () => void
 }) {
   const { t, lang, me } = useUi()
-  const { demo, roster, met, hasMatch, openMatch, chosen, setChosen, copied, avatars, profiles, art, pool, voice, track, radar, perf, skins, econ, icons, saved, watch, onWatch, fix, onFix } = props
+  const { demo, roster, met, hasMatch, openMatch, openRoom, chosen, setChosen, copied, avatars, profiles, art, pool, voice, track, radar, perf, skins, econ, icons, saved, watch, onWatch, fix, onFix } = props
+  const room = demo.path.match(/(?:^|[\\/])(1-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i)?.[1].toLowerCase() ?? ''
   const [seenVoices, setSeenVoices] = useState(false)
   const [tab, setTab] = useState<'overview' | 'players' | 'details' | 'voices' | 'radar' | 'crosshairs' | 'skins'>(
     () => (new URLSearchParams(location.hash.slice(1)).get('tab') as 'players' | null) ?? 'overview',
@@ -1136,6 +1337,11 @@ function DemoView(props: {
         <div className="hero-map">{roster ? mapName(roster.map, t) : demo.name}</div>
         {roster && roster.players.length > 0 && (
           <div className="hero-side">
+            {room && (
+              <button className="hear-all" onClick={() => openRoom(room)} aria-label={t('openRoom')}>
+                <FaceitIcon size={20} />
+              </button>
+            )}
             <button
               className={`hear-all${isOnly(everyone) ? ' on' : ''}`}
               onClick={() => only(isOnly(everyone) ? [] : everyone)}
@@ -1614,10 +1820,63 @@ function NumField(props: { label: string; value: number; onSet: (v: number) => v
   )
 }
 
-type SettingsCat = 'general' | 'demos' | 'playback' | 'replays' | 'storage' | 'about'
+function SiteSettings(props: { name: 'steam' | 'faceit' }) {
+  const { t } = useUi()
+  const { name } = props
+  const steam = name === 'steam'
+  const [auto, setAuto] = useState(() => siteChoice(name) === 'in')
+  const [out, setOut] = useState(false)
+  useEffect(() => {
+    setAuto(siteChoice(name) === 'in')
+    setOut(false)
+  }, [name])
+  const pick = (on: boolean) => {
+    setAuto(on)
+    setSiteChoice(name, on ? 'in' : 'out')
+  }
+  return (
+    <>
+      <section className="setting">
+        <div className="setting-head">
+          <h2>{t('dlTitle')}</h2>
+          <p>{t(steam ? 'dlSteamText' : 'dlFaceitText')}</p>
+        </div>
+        <div className="choices" role="radiogroup" aria-label={t('dlTitle')}>
+          <button role="radio" aria-checked={auto} className={`choice${auto ? ' on' : ''}`} onClick={() => pick(true)}>
+            {t('on')}
+          </button>
+          <button role="radio" aria-checked={!auto} className={`choice${!auto ? ' on' : ''}`} onClick={() => pick(false)}>
+            {t('off')}
+          </button>
+        </div>
+      </section>
+      <section className="setting">
+        <div className="setting-head">
+          <h2>{t('accountTitle')}</h2>
+          <p>{t(steam ? 'signOutSteamText' : 'signOutFaceitText')}</p>
+        </div>
+        <div className="row site-account">
+          <button
+            className="ghost"
+            disabled={out}
+            onClick={() => {
+              send({ type: 'site_sign_out', name })
+              setOut(true)
+            }}
+          >
+            {t(out ? 'signedOut' : 'signOut')}
+          </button>
+        </div>
+      </section>
+    </>
+  )
+}
+
+type SettingsCat = 'general' | 'demos' | 'playback' | 'replays' | 'steam' | 'faceit' | 'storage' | 'about'
 
 function Settings(props: {
   cat: SettingsCat
+  backup: BackupMsg | null
   version: string
   updates: boolean
   onUpdates: (on: boolean) => void
@@ -1671,6 +1930,8 @@ function Settings(props: {
     { id: 'demos', name: 'catDemos', icon: FolderIcon },
     { id: 'playback', name: 'catPlayback', icon: PlayIcon },
     { id: 'replays', name: 'replays', icon: VideoIcon },
+    { id: 'steam', name: 'catSteam', icon: () => <SteamIcon size={20} /> },
+    { id: 'faceit', name: 'catFaceit', icon: () => <FaceitIcon size={20} /> },
     { id: 'storage', name: 'storage', icon: DiskIcon },
     { id: 'about', name: 'about', icon: InfoIcon },
   ]
@@ -1799,6 +2060,7 @@ function Settings(props: {
             </div>
           </section>
           )}
+          {(cat === 'steam' || cat === 'faceit') && <SiteSettings name={cat} />}
           {cat === 'demos' && <CleanupSettings cfg={cleanup} folders={folders} plan={plan} onReview={onReview} />}
           {cat === 'playback' && (
           <section className="setting">
@@ -1871,6 +2133,7 @@ function Settings(props: {
             </div>
           </section>
           )}
+          {cat === 'storage' && <BackupSettings msg={props.backup} />}
           {cat === 'replays' && (
           <section className="setting">
             <div className="setting-head">

@@ -71,12 +71,14 @@ namespace audio {
         FILE* f = _wfopen(path.c_str(), L"rb");
         if (!f)
             return false;
+
         _fseeki64(f, 0, SEEK_END);
         int64_t n = _ftelli64(f);
         _fseeki64(f, 0, SEEK_SET);
         out.resize(n > 0 ? (size_t)n : 0);
         bool ok = n > 0 && fread(out.data(), 1, out.size(), f) == out.size();
         fclose(f);
+
         return ok;
     }
 
@@ -84,13 +86,14 @@ namespace audio {
         g_src.samples.clear();
         g_src.next = 0;
         g_src.chunk = pos;
-        return read_file(g_src.dir + chunks::name(1, g_src.chunks[pos].idx), g_src.data) &&
-               mp4::fragments(g_src.data.data(), g_src.data.size(), g_src.samples);
+
+        return read_file(g_src.dir + chunks::name(1, g_src.chunks[pos].idx), g_src.data) && mp4::fragments(g_src.data.data(), g_src.data.size(), g_src.samples);
     }
 
     bool gap_after(int pos) {
         if (pos + 1 >= (int)g_src.chunks.size() || g_src.samples.empty())
             return true;
+
         const mp4::sample_t& s = g_src.samples.back();
         return (double)g_src.chunks[pos + 1].start - (double)(s.dts + s.dur) > GAP * g_src.track.timescale;
     }
@@ -102,10 +105,12 @@ namespace audio {
     void release_out() {
         if (g_out.client)
             g_out.client->Stop();
+
         IUnknown* all[] = {g_out.volume, g_out.clock, g_out.render, g_out.client, g_out.device};
         for (IUnknown* u : all)
             if (u)
                 u->Release();
+
         g_out = out_t{};
     }
 
@@ -113,6 +118,7 @@ namespace audio {
         release_out();
         IMMDeviceEnumerator* en = nullptr;
         HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&en));
+
         if (SUCCEEDED(hr))
             hr = en->GetDefaultAudioEndpoint(eRender, eConsole, &g_out.device);
         if (en)
@@ -155,6 +161,7 @@ namespace audio {
     void release_mft() {
         if (g_mft)
             g_mft->Release();
+
         g_mft = nullptr;
     }
 
@@ -165,16 +172,19 @@ namespace audio {
         UINT32 count = 0;
         if (FAILED(MFTEnumEx(MFT_CATEGORY_AUDIO_DECODER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_LOCALMFT | MFT_ENUM_FLAG_SORTANDFILTER, &in, nullptr, &acts, &count)))
             count = 0;
+
         for (UINT32 i = 0; i < count; i++) {
             if (!g_mft)
                 acts[i]->ActivateObject(IID_PPV_ARGS(&g_mft));
             acts[i]->Release();
         }
+
         CoTaskMemFree(acts);
         if (!g_mft) {
             dbg::print("[audio] no aac decoder");
             return false;
         }
+
         IMFMediaType* t = nullptr;
         MFCreateMediaType(&t);
         t->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);
@@ -188,21 +198,25 @@ namespace audio {
         t->SetBlob(MF_MT_USER_DATA, info.data(), (UINT32)info.size());
         HRESULT hr = g_mft->SetInputType(0, t, 0);
         t->Release();
+
         bool found = false;
         for (DWORD i = 0; SUCCEEDED(hr) && !found; i++) {
             IMFMediaType* o = nullptr;
             if (FAILED(g_mft->GetOutputAvailableType(0, i, &o)))
                 break;
+
             GUID sub = {};
             o->GetGUID(MF_MT_SUBTYPE, &sub);
             found = sub == MFAudioFormat_Float && SUCCEEDED(g_mft->SetOutputType(0, o, 0));
             o->Release();
         }
+
         if (FAILED(hr) || !found) {
             dbg::print("[audio] aac decoder setup failed 0x%08lx", hr);
             release_mft();
             return false;
         }
+
         MFT_OUTPUT_STREAM_INFO si = {};
         g_mft->GetOutputStreamInfo(0, &si);
         g_mft_provides = (si.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES)) != 0;
@@ -218,6 +232,7 @@ namespace audio {
         IMFMediaBuffer* b = nullptr;
         if (FAILED(s->ConvertToContiguousBuffer(&b)))
             return;
+
         BYTE* p = nullptr;
         DWORD len = 0;
         if (SUCCEEDED(b->Lock(&p, nullptr, &len))) {
@@ -234,6 +249,7 @@ namespace audio {
                         g_pcm.clear();
                         g_pcm_at = 0;
                     }
+
                     g_pcm_t = t + (double)(skip / ch) / g_src.track.rate;
                     g_trim = -1;
                     g_pcm.insert(g_pcm.end(), f + skip, f + n);
@@ -256,6 +272,7 @@ namespace audio {
                 od.pSample->AddBuffer(b);
                 b->Release();
             }
+
             DWORD status = 0;
             HRESULT hr = g_mft->ProcessOutput(0, 1, &od, &status);
             if (SUCCEEDED(hr) && od.pSample)
@@ -276,6 +293,7 @@ namespace audio {
                 return false;
             }
         }
+
         const mp4::sample_t& s = g_src.samples[g_src.next++];
         IMFSample* in = nullptr;
         IMFMediaBuffer* b = nullptr;
@@ -290,11 +308,13 @@ namespace audio {
         b->Release();
         in->SetSampleTime((LONGLONG)(seconds((int64_t)s.dts + s.cto) * 1e7));
         in->SetSampleDuration((LONGLONG)((double)s.dur / g_src.track.timescale * 1e7));
+
         HRESULT hr = g_mft->ProcessInput(0, in, 0);
         if (hr == MF_E_NOTACCEPTING) {
             drain_mft();
             hr = g_mft->ProcessInput(0, in, 0);
         }
+
         in->Release();
         drain_mft();
         return SUCCEEDED(hr);
@@ -315,6 +335,7 @@ namespace audio {
         UINT32 padding = 0;
         if (FAILED(g_out.client->GetCurrentPadding(&padding)))
             return false;
+
         UINT32 room = g_out.frames - padding;
         size_t ch = (size_t)g_src.track.channels;
         UINT32 n = (UINT32)std::min<size_t>(room, (g_pcm.size() - g_pcm_at) / ch);
@@ -322,6 +343,7 @@ namespace audio {
             BYTE* p = nullptr;
             if (FAILED(g_out.render->GetBuffer(n, &p)))
                 return false;
+
             memcpy(p, g_pcm.data() + g_pcm_at, (size_t)n * ch * sizeof(float));
             g_out.render->ReleaseBuffer(n, 0);
             g_pcm_at += (size_t)n * ch;
@@ -330,14 +352,17 @@ namespace audio {
                 g_pcm_at = 0;
             }
         }
+
         UINT64 pos = 0;
         if (SUCCEEDED(g_out.clock->GetPosition(&pos, nullptr)) && g_out.freq)
             publish(true, g_base + (double)pos / g_out.freq);
+
         if (g_src.ended && g_pcm_at >= g_pcm.size() && padding == 0) {
             g_out.client->Stop();
             g_running = false;
             publish(false, 0);
         }
+
         return true;
     }
 
@@ -346,25 +371,30 @@ namespace audio {
             g_out.client->Stop();
             g_out.client->Reset();
         }
+
         g_running = false;
         publish(false, 0);
         if (!g_mft || (!g_out.client && !create_out()))
             return;
+
         g_mft->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
         g_pcm.clear();
         g_pcm_at = 0;
         g_trim = t;
         g_src.ended = false;
         int pos = g_src.chunks.empty() ? -1 : chunks::find(g_src.chunks, (uint64_t)std::max(0.0, (t + g_src.origin) * g_src.track.timescale));
+
         while (pos >= 0 && load(pos) && !g_src.samples.empty() && seconds((int64_t)g_src.samples[0].dts + g_src.samples[0].cto) > t && pos > 0)
             pos--;
         while (buffered() < AHEAD && decode_one())
             ;
+
         g_base = g_pcm_t;
         if (!write()) {
             create_out();
             return;
         }
+
         g_out.client->Start();
         g_running = true;
     }
@@ -372,6 +402,7 @@ namespace audio {
     void run() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_LITE);
+
         while (true) {
             bool start = false, stop = false, fresh = false;
             double target = 0;
@@ -380,12 +411,14 @@ namespace audio {
                 g_cv.wait_for(lock, std::chrono::milliseconds(g_running ? 10 : 1000), [] { return g_quit || g_start || g_stop || g_new_src; });
                 if (g_quit)
                     break;
+
                 fresh = g_new_src;
                 if (fresh) {
                     g_src = std::move(g_next_src);
                     g_next_src = src_t{};
                     g_new_src = false;
                 }
+
                 start = g_start;
                 stop = g_stop;
                 target = g_target;
@@ -393,6 +426,7 @@ namespace audio {
                 if (g_out.volume)
                     g_out.volume->SetMasterVolume(g_volume, nullptr);
             }
+
             if (fresh) {
                 release_out();
                 g_running = false;
@@ -402,23 +436,29 @@ namespace audio {
                 else
                     release_mft();
             }
+
             if (stop && g_out.client) {
                 g_out.client->Stop();
                 g_running = false;
                 publish(false, 0);
             }
+
             if (start && g_mft)
                 begin(target);
+
             if (!g_running)
                 continue;
+
             while (buffered() < AHEAD && !g_src.ended && decode_one())
                 ;
+
             if (!write()) {
                 dbg::print("[audio] output lost, reopening");
                 UINT64 pos = 0;
                 double at = g_base;
                 if (g_out.clock && SUCCEEDED(g_out.clock->GetPosition(&pos, nullptr)) && g_out.freq)
                     at += (double)pos / g_out.freq;
+
                 release_out();
                 begin(at);
             }
@@ -439,12 +479,13 @@ namespace audio {
         s.dir = dir;
         s.origin = origin;
         std::vector<uint8_t> init;
-        bool ok = read_file(dir + L"\\init-stream1.m4s", init) && mp4::init(init.data(), init.size(), s.track) && s.track.codec == mp4::fourcc("mp4a") &&
-                  s.track.rate > 0 && s.track.channels > 0 && s.track.timescale > 0;
+        bool ok = read_file(dir + L"\\init-stream1.m4s", init) && mp4::init(init.data(), init.size(), s.track) && s.track.codec == mp4::fourcc("mp4a") && s.track.rate > 0 && s.track.channels > 0 && s.track.timescale > 0;
+        
         if (ok) {
             s.chunks = chunks::scan(dir, 1);
             ok = !s.chunks.empty();
         }
+
         if (!ok) {
             err = "no audio track";
             s = src_t{};
@@ -456,6 +497,7 @@ namespace audio {
             g_new_src = true;
             g_start = g_stop = false;
         }
+
         g_cv.notify_all();
         return ok;
     }
@@ -470,6 +512,7 @@ namespace audio {
         g_cv.notify_all();
         if (t.joinable())
             t.join();
+
         std::lock_guard<std::mutex> lock(g_mu);
         g_quit = false;
         g_have_clock = false;
@@ -480,6 +523,7 @@ namespace audio {
             std::lock_guard<std::mutex> lock(g_mu);
             if (!g_thread.joinable())
                 return;
+
             g_start = true;
             g_stop = false;
             g_target = t;
@@ -502,6 +546,7 @@ namespace audio {
         std::lock_guard<std::mutex> lock(g_mu);
         if (!g_have_clock)
             return false;
+
         t = g_clock_t + std::chrono::duration<double>(steady_t::now() - g_clock_at).count();
         return true;
     }

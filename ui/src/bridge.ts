@@ -1,3 +1,4 @@
+import type { BackupMsg } from './Backup'
 export type Team = { name: string; score: number; side: number }
 
 export type Stats = {
@@ -215,6 +216,11 @@ export type PlayerState = {
   err: string
 }
 
+export type ServerInfo = { addr: string; ok: boolean; name?: string; map?: string; tags?: string; players?: number; max?: number; bots?: number; ping?: number; lock?: boolean; vac?: boolean }
+export type ExploreServer = { addr: string; name: string; map: string; mode: string; provider: string; city: string; players: number; max: number }
+export type Visit = { addr: string; name: string; at: number }
+export type Region = { id: string; city: string; country: string; ping: number; blocked: boolean; partial: boolean }
+
 export type Incoming =
   | { type: 'demos'; items: Demo[] }
   | { type: 'folders'; items: Folder[] }
@@ -223,6 +229,23 @@ export type Incoming =
   | { type: 'copied'; text: string }
   | { type: 'profiles'; items: Record<string, Profile> }
   | { type: 'me'; steamid: string }
+  | { type: 'steam_session'; on: boolean }
+  | { type: 'faceit_match'; id: string; state?: string; map?: string; ip?: string; port?: number }
+  | { type: 'faceit_found'; on: boolean }
+  | { type: 'faceit_open'; match: string }
+  | { type: 'demo_ready'; id: string; path: string; asked: boolean }
+  | { type: 'demo_failed'; id: string; asked: boolean; why?: string }
+  | { type: 'attention_click'; tag: string }
+  | { type: 'servers'; items: ServerInfo[] }
+  | { type: 'server_added'; addr: string; why: '' | 'bad' | 'dup' }
+  | { type: 'server_import'; added: number }
+  | { type: 'server_probe'; items: ServerInfo[] }
+  | { type: 'server_history'; items: Visit[] }
+  | { type: 'explore'; failed: string[]; items: ExploreServer[] }
+  | { type: 'regions'; failed: '' | 'cancelled' | 'failed'; items: Region[] }
+  | BackupMsg
+  | { type: 'site_signed_out'; name: string }
+  | { type: 'site_nav'; name: string; url: string }
   | { type: 'history'; matches: HistoryMatch[] }
   | { type: 'history_add'; match: HistoryMatch }
   | { type: 'matches'; matches: TrackMatch[] }
@@ -249,6 +272,7 @@ export type Incoming =
   | { type: 'fixed'; path: string; ok: boolean; err: string }
   | { type: 'faceit'; path: string; players: FaceitPlayer[] }
   | ({ type: 'faceit_history'; steamid: string } & EloHistory)
+  | { type: 'in_match'; on: boolean }
   | { type: 'replays'; folder: string; background: number; keep: number; rate?: number; buffer?: number; length?: number; free?: number; saved_dir?: string; matches: ReplayMatch[] }
   | { type: 'replay_saving'; id: string; done: number; total: number }
   | { type: 'replay_saved'; id: string; ok: boolean }
@@ -321,6 +345,35 @@ type Outgoing =
   | { type: 'player_step'; d: number }
   | { type: 'player_volume'; v: number }
   | { type: 'player_rect'; x: number; y: number; w: number; h: number }
+  | { type: 'steam_session' }
+  | { type: 'backup_sizes' }
+  | { type: 'backup_export'; clips: boolean; replays: boolean; password: string; hint: string }
+  | { type: 'backup_import' }
+  | { type: 'backup_unlock'; path: string; password: string }
+  | { type: 'backup_apply'; path: string; password: string; results: boolean; clips: boolean; replays: boolean }
+  | { type: 'backup_cancel' }
+  | { type: 'backup_restart' }
+  | { type: 'downloads'; steam: boolean; faceit: boolean }
+  | { type: 'site_sign_out'; name: 'faceit' | 'steam' }
+  | { type: 'site_reload'; name: 'faceit' | 'steam' }
+  | { type: 'site_go'; name: 'faceit' | 'steam'; delta: number }
+  | { type: 'faceit_room'; match: string }
+  | { type: 'site_warm'; name: 'faceit'; anon: boolean; lang: string }
+  | { type: 'faceit_fetch'; match: string }
+  | { type: 'faceit_state'; match: string; state: 'getting' | 'nodemo' | 'ready' }
+  | { type: 'faceit_join'; ip: string; port: number }
+  | { type: 'servers' }
+  | { type: 'server_add'; text: string }
+  | { type: 'server_remove'; addr: string }
+  | { type: 'server_steam' }
+  | { type: 'server_join'; addr: string; name: string }
+  | { type: 'server_probe'; addrs: string[] }
+  | { type: 'server_history' }
+  | { type: 'explore'; force?: boolean }
+  | { type: 'regions' }
+  | { type: 'regions_block'; ids: string[] }
+  | { type: 'attention'; title: string; body: string; tag: 'found' | 'demo' }
+  | { type: 'site'; name: 'faceit' | 'steam'; on: boolean; anon: boolean; login?: 'plain' | 'steam'; lang?: string; x: number; y: number; w: number; h: number }
 
 type SharedBufferEvent = { getBuffer: () => ArrayBuffer; additionalData: unknown }
 
@@ -346,7 +399,7 @@ const deliver = (m: Incoming) => listener?.(m)
 
 export const listen = (fn: (m: Incoming) => void) => {
   listener = fn
-  webview?.addEventListener('message', e => deliver(e.data as Incoming))
+  webview?.addEventListener('message', e => deliver((typeof e.data === 'string' ? JSON.parse(e.data) : e.data) as Incoming))
   webview?.addEventListener('sharedbufferreceived', e => {
     const shared = e.getBuffer()
     const data = shared.slice(0)

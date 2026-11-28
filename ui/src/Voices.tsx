@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { send, type Player as Member, type Roster } from './bridge'
 import { Avatar, remember, remembered, useUi } from './common'
 import { Icon, Strip } from './Details'
 import { Speaker } from './icons'
-import type { Playback } from './playback'
+import { usePlayhead, type Playback } from './playback'
 import { ENV_STEP, renderClip, type Spurt } from './voicedata'
 import { teamLabels } from './voice'
 
@@ -57,7 +57,8 @@ export function Voices(props: {
 }) {
   const { t, me } = useUi()
   const { roster, demo, err, avatars, saved, pb, icons } = props
-  const { ready, failed, at, playing, skip, rate, volume, muted, toggle, togglePlay, seek, setSkip, setRate, setVolume } = pb
+  const at = usePlayhead(pb)
+  const { ready, failed, playing, skip, rate, volume, muted, toggle, togglePlay, seek, setSkip, setRate, setVolume } = pb
   const voice = pb.timeline && pb.timeline.speakers.length ? pb.timeline : null
   const [mode, setModeState] = useState<'round' | 'match'>(() => (remembered('cs2voice.voices.view', 'round') === 'match' ? 'match' : 'round'))
   const setMode = (m: 'round' | 'match') => {
@@ -190,8 +191,14 @@ export function Voices(props: {
     return out
   }, [voice, v0, v1, span, muted, ready, peak])
 
+  const spurtsBy = useMemo(() => {
+    const out = new Map<number, Spurt[]>()
+    for (const s of voice?.spurts ?? []) out.set(s.speaker, [...(out.get(s.speaker) ?? []), s])
+    return out
+  }, [voice])
+
   const caps = useMemo(() => {
-    const out = new Map<number, { i: number; s: Spurt; left: number; width: number; d: string | null }[]>()
+    const out = new Map<number, Cap[]>()
     if (!voice) return out
     voice.spurts.forEach((s, i) => {
       if (s.end <= v0 || s.start >= v1) return
@@ -423,7 +430,8 @@ export function Voices(props: {
                 const name = l.member?.name || t('unknownSpeaker')
                 const slot = l.member?.slot ?? -1
                 const talk = talkIn(l.speaker)
-                const now = voice.spurts.some(s => s.speaker === l.speaker && at >= s.start && at < s.end)
+                const now = (spurtsBy.get(l.speaker) ?? []).some(s => at >= s.start && at < s.end)
+                const laneCaps = caps.get(l.speaker) ?? NO_CAPS
                 const death = slot >= 0 && mode === 'round' ? deathOf(slot) : undefined
                 return (
                   <div key={l.speaker} className={`vc-lane${on ? '' : ' muted'}${now && on ? ' talk' : ''}`}>
@@ -443,15 +451,7 @@ export function Voices(props: {
                       onMouseLeave={() => edgeHover && setEdgeHover(false)}
                     >
                       {death && <span className="vc-dead" style={{ left: `${Math.max(0, x(death.at))}%` }} />}
-                      {(caps.get(l.speaker) ?? []).map(c => (
-                        <span key={c.i} className={`vc-cap${at >= c.s.start && at < c.s.end ? ' live' : ''}`} style={{ left: `${c.left}%`, width: `${c.width}%` }}>
-                          {c.d && (
-                            <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                              <path d={c.d} />
-                            </svg>
-                          )}
-                        </span>
-                      ))}
+                      <Caps list={laneCaps} live={liveCap(laneCaps, at)} />
                       {death && (
                         <span className="vc-skull" style={{ left: `${x(death.at)}%` }}>
                           <Icon name="icons_ui_kill" ready={icons} />
@@ -470,6 +470,27 @@ export function Voices(props: {
     </div>
   )
 }
+
+type Cap = { i: number; s: Spurt; left: number; width: number; d: string | null }
+
+const NO_CAPS: Cap[] = []
+
+const liveCap = (list: Cap[], at: number) => {
+  for (const c of list) if (at >= c.s.start && at < c.s.end) return c.i
+  return -1
+}
+
+const Caps = memo(function Caps(props: { list: Cap[]; live: number }) {
+  return props.list.map(c => (
+    <span key={c.i} className={`vc-cap${c.i === props.live ? ' live' : ''}`} style={{ left: `${c.left}%`, width: `${c.width}%` }}>
+      {c.d && (
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <path d={c.d} />
+        </svg>
+      )}
+    </span>
+  ))
+})
 
 const PlayGlyph = () => (
   <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">

@@ -8,14 +8,22 @@
 #include "text.h"
 
 namespace net {
-    bool get(const std::wstring& url, std::string& body, const wchar_t* headers, progress_fn_t progress, void* user) {
+    bool get(const std::wstring& url, std::string& body, const wchar_t* headers, progress_fn_t progress, void* user, bool compressed) {
+        return fetch(url, [&body](const char* d, size_t n) {
+            body.append(d, n);
+            return true;
+        }, headers, progress, user, compressed);
+    }
+
+    bool fetch(const std::wstring& url, const sink_t& sink, const wchar_t* headers, progress_fn_t progress, void* user, bool compressed) {
         URL_COMPONENTS uc = {};
         uc.dwStructSize = sizeof(uc);
-        wchar_t host[256] = {}, path[2048] = {};
+        static thread_local wchar_t host[256], path[8192];
+        host[0] = path[0] = 0;
         uc.lpszHostName = host;
         uc.dwHostNameLength = 256;
         uc.lpszUrlPath = path;
-        uc.dwUrlPathLength = 2048;
+        uc.dwUrlPathLength = 8192;
         if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc))
             return false;
         HINTERNET session = WinHttpOpen(L"cs2voice", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -26,6 +34,10 @@ namespace net {
         DWORD status = 0;
         if (req) {
             WinHttpSetTimeouts(req, 8000, 8000, 8000, 30000);
+            if (compressed) {
+                DWORD flags = WINHTTP_DECOMPRESSION_FLAG_ALL;
+                WinHttpSetOption(req, WINHTTP_OPTION_DECOMPRESSION, &flags, sizeof(flags));
+            }
             if (WinHttpSendRequest(req, headers ? headers : WINHTTP_NO_ADDITIONAL_HEADERS, headers ? (DWORD)-1L : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
                 WinHttpReceiveResponse(req, nullptr)) {
                 DWORD size = sizeof(status);
@@ -41,6 +53,8 @@ namespace net {
                 total = _wcstoui64(len, nullptr, 10);
         }
         bool ok = status == 200;
+        std::vector<char> buf;
+        uint64_t done = 0;
         while (ok) {
             DWORD avail = 0;
             if (!WinHttpQueryDataAvailable(req, &avail)) {
@@ -49,16 +63,20 @@ namespace net {
             }
             if (!avail)
                 break;
-            size_t at = body.size();
-            body.resize(at + avail);
+            if (buf.size() < avail)
+                buf.resize(avail);
             DWORD got = 0;
-            if (!WinHttpReadData(req, body.data() + at, avail, &got)) {
+            if (!WinHttpReadData(req, buf.data(), avail, &got)) {
                 ok = false;
                 break;
             }
-            body.resize(at + got);
+            done += got;
+            if (got && !sink(buf.data(), got)) {
+                ok = false;
+                break;
+            }
             if (progress)
-                progress(body.size(), total, user);
+                progress(done, total, user);
         }
         if (!ok)
             dbg::print("[net] %s failed, status %lu", text::utf8(url).c_str(), status);

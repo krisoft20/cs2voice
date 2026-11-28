@@ -9,6 +9,7 @@
 #include "demos/talk.h"
 #include "demos/track.h"
 #include "demos/voice.h"
+#include "parser/demo/bz2x.h"
 #include "parser/demo/demo.h"
 
 using clk = std::chrono::steady_clock;
@@ -68,10 +69,64 @@ static void row(const result_t& r, double bytes) {
 }
 
 int swing_fit(const char* list, const char* out);
+int store_bench(int argc, char** argv);
+int events_bench(int argc, char** argv);
+int dbdump(int argc, char** argv);
+
+static int bz2_bench(const char* in, const char* out, int threads, int runs) {
+    FILE* f = fopen(in, "rb");
+    if (!f) {
+        printf("cant open %s\n", in);
+        return 1;
+    }
+    std::string src;
+    fseek(f, 0, SEEK_END);
+    src.resize((size_t)_ftelli64(f));
+    fseek(f, 0, SEEK_SET);
+    size_t got = fread(src.data(), 1, src.size(), f);
+    fclose(f);
+    if (got != src.size())
+        return 1;
+    double best = 1e18;
+    size_t total = 0;
+    for (int r = 0; r < runs; r++) {
+        std::string dst;
+        dst.reserve(src.size() * 2);
+        std::string err;
+        auto t0 = clk::now();
+        bool ok = bz2x::decompress((const uint8_t*)src.data(), src.size(), [&](const char* d, size_t n) {
+            dst.append(d, n);
+            return true;
+        }, err, threads);
+        double ms = millis(t0, clk::now());
+        if (!ok) {
+            printf("failed: %s\n", err.c_str());
+            return 1;
+        }
+        best = std::min(best, ms);
+        total = dst.size();
+        if (r == runs - 1 && out && *out) {
+            FILE* o = fopen(out, "wb");
+            fwrite(dst.data(), 1, dst.size(), o);
+            fclose(o);
+        }
+    }
+    printf("bz2x: %zu -> %zu bytes, best of %d: %.1f ms, %.1f MB/s out, threads %d\n", src.size(), total, runs, best,
+           total / 1048576.0 / (best / 1000.0), threads);
+    return 0;
+}
 
 int main(int argc, char** argv) {
     if (argc == 4 && !strcmp(argv[1], "swing"))
         return swing_fit(argv[2], argv[3]);
+    if (argc >= 3 && !strcmp(argv[1], "dbdump"))
+        return dbdump(argc, argv);
+    if (argc >= 3 && !strcmp(argv[1], "events"))
+        return events_bench(argc, argv);
+    if (argc >= 3 && !strcmp(argv[1], "store"))
+        return store_bench(argc, argv);
+    if (argc >= 4 && !strcmp(argv[1], "bz2"))
+        return bz2_bench(argv[2], argv[3], argc > 4 ? atoi(argv[4]) : 0, argc > 5 ? atoi(argv[5]) : 1);
     if (argc < 2) {
         printf("usage: bench <demo> [runs]\n");
         return 2;
