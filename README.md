@@ -1,105 +1,138 @@
-# cs2voice
+<h1 align="center">cs2voice</h1>
 
-A Windows app for CS2 demos. Play each player's voice chat, go through the match, and follow your own stats from one demo to the next.
+<p align="center">
+  <img alt="C++20" src="https://img.shields.io/badge/C%2B%2B-20-00599C?style=for-the-badge&logo=cplusplus&logoColor=white">
+  <img alt="TypeScript and React" src="https://img.shields.io/badge/TypeScript-React-3178C6?style=for-the-badge&logo=typescript&logoColor=white">
+  <img alt="Windows 10 and 11" src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4?style=for-the-badge">
+  <br>
+  <a href="https://github.com/krisoft20/cs2voice/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/krisoft20/cs2voice?style=for-the-badge&color=F26B21"></a>
+  <a href="LICENSE"><img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-44CC11?style=for-the-badge"></a>
+  <a href="https://discord.gg/4vsvva5GHM"><img alt="Discord" src="https://img.shields.io/badge/Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
+</p>
 
-Website: https://krisoft20.github.io/cs2voice/ · Discord: https://discord.gg/4vsvva5GHM
+<p align="center">
+  Free Windows app that plays the voice chat from your CS2 demos, with stats, a 2D radar, Steam replays and clips.
+</p>
+
+<p align="center">
+  <a href="https://apps.microsoft.com/detail/9pdv2hrck9ws?mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft Store"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/krisoft20/cs2voice/releases/latest/download/cs2voice.exe">Download cs2voice.exe</a> ·
+  <a href="https://krisoft20.github.io/cs2voice/">Website</a> ·
+  <a href="https://discord.gg/4vsvva5GHM">Discord</a>
+</p>
+
+<p align="center">
+  <img src="docs/overview.png" width="900" alt="A FACEIT match in cs2voice: demo list, both teams with Elo, K/D/A and rating, and the match awards">
+</p>
+
+<p align="center">
+  <img src="docs/players.png" width="900" alt="Players tab: one player's rating, K/D, ADR, KAST, aim accuracy, time to damage, reaction time and crosshair placement for the match">
+</p>
 
 ## Download
 
-<a href="https://apps.microsoft.com/detail/9pdv2hrck9ws?mode=direct"><img src="https://get.microsoft.com/images/en-us%20dark.svg" width="200" alt="Get it from Microsoft Store"/></a>
+[Microsoft Store](https://apps.microsoft.com/detail/9pdv2hrck9ws?mode=direct) or [cs2voice.exe](https://github.com/krisoft20/cs2voice/releases/latest/download/cs2voice.exe). The exe is one file, no installer, and it updates itself.
 
-From the Microsoft Store it installs like any other app and the Store keeps it updated.
+The exe isn't signed, so the first time you run it Windows shows "Windows protected your PC". Click **More info**, then **Run anyway**. The Store version doesn't have this.
 
-Or get `cs2voice.exe` from the [latest release](https://github.com/krisoft20/cs2voice/releases/latest). It is a single file, with no installer. Put it anywhere and run it. The exe is not code signed, so Windows SmartScreen may warn the first time. Click "More info", then "Run anyway". This version checks GitHub for a new version on start and offers to update itself. You can turn that off in Settings.
+cs2voice is free and only comes from this repo and the Microsoft Store. cs2voice.com is a different service.
 
-### Only from here
+## Voice chat
 
-cs2voice is free and only comes from this repo and its [Microsoft Store page](https://apps.microsoft.com/detail/9pdv2hrck9ws). Anything else is fake, [report it](https://github.com/krisoft20/cs2voice/issues).
+FACEIT demos have everyone's voice chat in them, your team's and the enemy's. Open a demo, go to Voices and play a round. You see who talked and when, next to the kills and the bomb.
 
-cs2voice.com is a different, paid web service and has nothing to do with this app.
+- Listen to everyone or to one team
+- Volume and mute for each player
+- Skip silence, change the speed
+- Save a part as a WAV file
 
-## Requirements
+Valve matchmaking demos don't have voice, so there is nothing to play there. The rest of the app still works with them.
 
-- Windows 10 or 11, 64-bit
-- Microsoft Edge WebView2 Runtime. Windows 11 already has it. If it is missing, cs2voice offers to install it.
-- CS2, for the map images, icons and skins, and to watch a demo in game
+<img src="docs/voices.png" width="900" alt="Voices tab: round timeline and one row per player showing when they talked">
 
-## Demos
+## The rest of a match
 
-Finds `.dem` and `.dem.zst` files from FACEIT and matchmaking in the CS2 replays folder, Downloads and any folder you add.
+- Overview: scoreboard with FACEIT level and Elo, ratings, and awards like MVP, entry and shotcaller
+- Players: rating, round swing, K/D, ADR, KAST, time to damage, reaction time, crosshair placement, counter strafing, first shot accuracy
+- Open a stat in Players to see the kills and deaths it came from
+- Ping, FPS and sensitivity of every player
+- Steam account age and VAC bans
+- How many times you played with or against each player before
+- Details: every round with its kills and economy
+- Radar: 2D replay of each round with paths, duels and grenades. Each throw shows how it was thrown and has a `setpos` to copy
+- Crosshairs of all ten players
+- Skins with float, pattern and stickers
 
-### Overview
+**Watch in game** copies the command for the CS2 console. While the demo plays in CS2, a marker in the game chat can show who is talking (off by default). A demo that crashes CS2 because of the pet chicken bug can be fixed with one button.
 
-Both teams with ratings, match awards, and "Watch in game", which copies the console command that plays the demo with only the voices you picked.
+## Replays and clips
 
-![Overview](docs/overview.png)
+Replays needs background recording turned on in Steam (Settings, Game Recording, Record in background). It plays that video with the rounds and kills from the demo on the timeline.
 
-### Players
+- Jump by round, kill, death or Steam bookmark
+- Highlight mode skips from one of your moments to the next
+- Speed control and frame by frame
+- Save a match before Steam deletes it, with freeze time and the time after you die cut out
+- Keep your last few matches automatically
 
-Every stat drawn against how players usually score. Click one to see the moments behind it.
+Clips are cut from a replay. Pick a Discord limit (20, 50 or 500 MB), make the clip and paste it in Discord. It can have the voice chat from the demo in it. The Clips page keeps them all, with search and favourites.
 
-![Players](docs/players.png)
-
-### Voices
-
-Every player's voice, round by round, next to the kills. Play everyone, one team or one player, skip silence, cut a clip.
-
-![Voices](docs/voices.png)
-
-The match view also has Details (rounds, kill feed, damage), a 2D Radar replay, Crosshairs and Skins.
-
-## Replays
-
-Steam's background recording of your match, lined up with the demo's rounds and kills.
-
-![Replays](docs/replays.png)
+<img src="docs/replays.png" width="900" alt="Replays: a Steam recording with kills on the timeline and rounds on the right">
 
 ## Track
 
-Your own numbers across every demo: rating, win rate, T and CT side, maps, clutches, weapons and FACEIT ELO.
+Stats from all your demos in one place. Results stay after you delete the demo.
 
-![Track](docs/track.png)
+- Rating, win rate, K/D, ADR, KAST, round swing and FACEIT Elo over time
+- By map and by side
+- Kills by weapon, clutches, entry and flash success
+- When you play: by hour and by weekday
 
-## Clips
+<img src="docs/track.png" width="900" alt="Track: rating, win rate, K/D, ADR, KAST and FACEIT Elo over time">
 
-Cut a moment into an MP4 small enough for Discord.
+## FACEIT and Steam
 
-![Clips](docs/clips.png)
+Both sites open inside the app.
+
+- Sign in and your new demos download on their own: FACEIT matches, and Premier, Competitive and Wingman from Steam
+- FACEIT match rooms get win rates per map, your earlier matches with each player and a mark on possible smurfs
+- Matches on FACEIT pages get an **Open in cs2voice** button
+- A notice when your FACEIT match is found, and a Join button when the server is ready
+- Trackers and ads on FACEIT are blocked
+
+## Servers
+
+- Favourite community servers, with import from Steam favourites
+- WarmupServer and CYBERSHOKE server lists
+- History of the servers you joined
+- Blocking Valve matchmaking regions (a Windows firewall rule, needs admin)
+
+## Other
+
+- Demos are found in the CS2 replays folder, Downloads and folders you add. Search by player or map
+- Cleanup of old demos, with a review before anything is removed
+- One backup file for your results and settings, with an optional password
+- Can be installed to the Start menu, sit in the tray and start with Windows
+- Background work pauses while you are in a match
+- 10 languages
+
+## Requirements
+
+Windows 10 or 11 and CS2 installed, because maps, icons and skins are read from the game files. On Windows 10 you may get a prompt to install the WebView2 Runtime.
 
 ## Privacy
 
-Everything is read from the demo files on your PC. Nothing is uploaded. cs2voice goes online only to:
+There is no cs2voice server and nothing from your demos is uploaded. Internet is used for update checks, the Steam and FACEIT profiles of players in your demos (avatars, Elo), server lists, and the FACEIT and Steam tabs. The full list is in [PRIVACY.md](PRIVACY.md).
 
-- check GitHub for a new version (can be turned off)
-- read the public Steam profiles of the players in your demos, for avatars and account age
-- read FACEIT for the level and ELO of players in your FACEIT demos, and for your own ELO history (the same switch in Settings turns off both this and the Steam lookups)
-- download the WebView2 Runtime, if it is missing and you agree
+## Help
 
-Its own data (caches, settings, log) is in `%LOCALAPPDATA%\cs2voice`.
-
-One file, `gamestate_integration_cs2voice.cfg`, is added to the CS2 `cfg` folder. With it CS2 sends the state of your match to the app on your own PC (127.0.0.1), so background work can pause while you play. This is Valve's game state integration. Nothing leaves your computer.
-
-## Building
-
-You need Visual Studio 2022 or newer with the C++ desktop workload, and Node.js.
-
-```
-build.cmd ui
-build.cmd release
-```
-
-The exe is `build\release\bin\Release\cs2voice.exe`. `build.cmd dist` puts it with its SHA-256 in `dist\`. `build.cmd vs` makes a Visual Studio solution.
-
-The demo parser, the zstd decoder (`core/parser/demo/zstdx.cpp`) and the readers for the game's files and map geometry are written for this project. Voice is Opus, decoded by WebView2. The only outside code is the WebView2 SDK in `third_party/webview2`.
-
-## Contributing
-
-Issues and pull requests are welcome. For bugs, attach `%LOCALAPPDATA%\cs2voice\cs2voice.log`. New translations go in `ui/src/lang/`, one file per language.
+Bugs go to [issues](https://github.com/krisoft20/cs2voice/issues), questions to [Discord](https://discord.gg/4vsvva5GHM). Build steps are in [BUILDING.md](BUILDING.md). If you want to translate or send a fix, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-Copyright (c) 2026 krisoft20. GPL-3.0, see [LICENSE](LICENSE). You can use, change and share the code, but anything you release that is built on it has to be GPL-3.0 with its source available too.
+[GPL-3.0](LICENSE), with two exceptions. The zstd and bzip2 decoders (`core/parser/demo/zstdx.*` and `bz2x.*`) are MIT. The WebView2 SDK in `third_party/webview2` is Microsoft's and has its own [license](third_party/webview2/LICENSE.txt).
 
-The zstd decoder (`core/parser/demo/zstdx.cpp` and `zstdx.h`) is MIT, as written at the top of both files. The WebView2 SDK has its own license in `third_party/webview2/LICENSE.txt`.
-
-cs2voice is not affiliated with Valve or FACEIT.
+Not affiliated with Valve or FACEIT.
