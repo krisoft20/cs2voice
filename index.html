@@ -262,15 +262,15 @@ footer { max-width: 1120px; margin: 0 auto; padding: 18px 16px 40px; color: var(
       <p class="cmd">status</p>
       <p class="out"><span class="tag">[Match]</span> Both teams, FACEIT levels, awards. Watch in game copies the console command.</p>
       <figure>
-        <img src="img/overview.webp" width="1424" height="892" alt="Overview tab: Ancient 16:14, both teams with K/D/A and rating, match awards below" loading="lazy">
+        <img src="img/overview.webp" width="1424" height="892" alt="Overview tab: Nuke 10:13, both teams with FACEIT Elo, K/D/A and rating, match awards below" loading="lazy">
       </figure>
     </section>
 
     <section class="entry" id="voices">
-      <p class="cmd">tv_listen_voice_indices 6; playdemo "anubis.dem"</p>
+      <p class="cmd">tv_listen_voice_indices 6; playdemo "nuke.dem"</p>
       <p class="out"><span class="tag">[Voice]</span> Every player's voice, round by round, next to the kills.</p>
       <figure>
-        <img src="img/voices.webp" width="1424" height="892" alt="Voices tab: round 1 on Ancient, one lane per player with speech and kills" loading="lazy">
+        <img src="img/voices.webp" width="1424" height="892" alt="Voices tab: round 4 on Nuke, one lane per player with speech and kills" loading="lazy">
       </figure>
     </section>
 
@@ -278,7 +278,7 @@ footer { max-width: 1120px; margin: 0 auto; padding: 18px 16px 40px; color: var(
       <p class="cmd">setpos 1020.000 432.000 -125.969;setang 4.000000 -135.000000 0</p>
       <p class="out"><span class="tag">[Radar]</span> 2D replay with every grenade. Copy where it was thrown from.</p>
       <figure>
-        <img src="img/radar.webp" width="1424" height="892" alt="Radar tab: Anubis round 16 with players, kill feed and the grenades thrown" loading="lazy">
+        <img src="img/radar.webp" width="1424" height="892" alt="Radar tab: Nuke round 9 with players, their paths, a smoke and the list of grenades thrown" loading="lazy">
       </figure>
     </section>
 
@@ -286,7 +286,7 @@ footer { max-width: 1120px; margin: 0 auto; padding: 18px 16px 40px; color: var(
       <p class="cmd">replays</p>
       <p class="out"><span class="tag">[Replays]</span> Steam's recording of your match, lined up with the demo.</p>
       <figure>
-        <img src="img/replays.webp" width="1424" height="892" alt="Replays page: Steam recording of a Mirage match with kills listed per round" loading="lazy">
+        <img src="img/replays.webp" width="1424" height="892" alt="Replays page: Steam recording of a Nuke match with kills listed per round" loading="lazy">
       </figure>
       <p class="out after"><span class="tag">[Clips]</span> Cut a moment into an MP4 for Discord.</p>
       <figure>
@@ -298,8 +298,23 @@ footer { max-width: 1120px; margin: 0 auto; padding: 18px 16px 40px; color: var(
       <p class="cmd">track</p>
       <p class="out"><span class="tag">[Track]</span> Your rating, T and CT side, maps and FACEIT ELO across all your demos.</p>
       <figure>
-        <img src="img/track.webp" width="1424" height="892" alt="Track page: rating, win rate, K/D, ADR and FACEIT ELO tiles, the last ten matches and an ELO chart" loading="lazy">
+        <img src="img/track.webp" width="1424" height="892" alt="Track page: rating, win rate, K/D, ADR and FACEIT ELO tiles, the last ten matches and a rating chart" loading="lazy">
       </figure>
+    </section>
+
+    <section class="entry" id="servers">
+      <p class="cmd">servers</p>
+      <p class="out"><span class="tag">[Servers]</span> Your community servers with players and ping. Block Valve regions for matchmaking.</p>
+      <figure>
+        <img src="img/servers.webp" width="1424" height="892" alt="Servers page: favourite community servers with players and ping, Valve regions with their ping on the right" loading="lazy">
+      </figure>
+    </section>
+
+    <section class="entry" id="demos">
+      <p class="cmd">demos</p>
+      <p class="out"><span class="tag">[Demos]</span> Sign in to Steam or FACEIT in the app and new demos download on their own.</p>
+      <p class="out"><span class="tag">[FACEIT]</span> Match rooms show map win rates and the players you met before.</p>
+      <p class="out"><span class="tag">[Backup]</span> Results, Track history and settings in one file.</p>
     </section>
 
     <section class="entry" id="more">
@@ -352,6 +367,8 @@ const cmds = [
   ['replays', 'steam recordings', 'replays'],
   ['clips', 'mp4 for discord', 'replays'],
   ['track', 'your stats across demos', 'track'],
+  ['servers', 'community servers and regions', 'servers'],
+  ['demos', 'steam and faceit downloads', 'demos'],
   ['discord', 'questions and bugs', 'get'],
   ['stats', 'players, rounds, crosshairs, skins', 'more'],
   ['download', 'microsoft store or exe', 'get'],
