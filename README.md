@@ -97,8 +97,8 @@ Stats from all your demos in one place. Results stay after you delete the demo.
 
 Both sites open inside the app.
 
-- Sign in and your new demos download on their own: FACEIT matches, and Premier, Competitive and Wingman from Steam
-- FACEIT match rooms get win rates per map, your earlier matches with each player and a mark on possible smurfs
+- Sign in and new demos are downloaded automatically: FACEIT matches, and Premier, Competitive and Wingman from Steam
+- Repeek can be imported from Chrome, Edge or Brave for player stats in FACEIT match rooms
 - Matches on FACEIT pages get an **Open in cs2voice** button
 - A notice when your FACEIT match is found, and a Join button when the server is ready
 - Trackers and ads on FACEIT are blocked
