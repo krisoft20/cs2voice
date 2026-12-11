@@ -236,6 +236,7 @@ export type Incoming =
   | { type: 'demo_ready'; id: string; path: string; asked: boolean }
   | { type: 'demo_failed'; id: string; asked: boolean; why?: string }
   | { type: 'attention_click'; tag: string }
+  | ({ type: 'repeek' } & Repeek)
   | { type: 'servers'; items: ServerInfo[] }
   | { type: 'server_added'; addr: string; why: '' | 'bad' | 'dup' }
   | { type: 'server_import'; added: number }
@@ -251,7 +252,7 @@ export type Incoming =
   | { type: 'matches'; matches: TrackMatch[] }
   | { type: 'matches_add'; match: TrackMatch }
   | { type: 'art'; map: string }
-  | { type: 'settings'; version: string; lang: string; loader?: string; updates: boolean; close?: string; steam?: boolean; talk?: boolean; talkStyle?: number; talkLead?: number; talkMin?: number; talkRefresh?: number; setup?: SetupInfo; cleanup?: CleanupCfg }
+  | { type: 'settings'; version: string; lang: string; loader?: string; updates: boolean; close?: string; steam?: boolean; talk?: boolean; talkStyle?: number; talkLead?: number; talkMin?: number; talkRefresh?: number; setup?: SetupInfo; cleanup?: CleanupCfg; rail?: string }
   | { type: 'close_ask' }
   | { type: 'setup_error'; err: string }
   | { type: 'update'; version: string; notes: string; size: number; store?: boolean }
@@ -358,6 +359,7 @@ type Outgoing =
   | { type: 'site_reload'; name: 'faceit' | 'steam' }
   | { type: 'site_go'; name: 'faceit' | 'steam'; delta: number }
   | { type: 'faceit_room'; match: string }
+  | { type: 'repeek'; on?: boolean }
   | { type: 'site_warm'; name: 'faceit'; anon: boolean; lang: string }
   | { type: 'faceit_fetch'; match: string }
   | { type: 'faceit_state'; match: string; state: 'getting' | 'nodemo' | 'ready' }
@@ -372,7 +374,7 @@ type Outgoing =
   | { type: 'explore'; force?: boolean }
   | { type: 'regions' }
   | { type: 'regions_block'; ids: string[] }
-  | { type: 'attention'; title: string; body: string; tag: 'found' | 'demo' }
+  | { type: 'attention'; title: string; body: string; tag: 'found' | 'demo' | 'blocked' }
   | { type: 'site'; name: 'faceit' | 'steam'; on: boolean; anon: boolean; login?: 'plain' | 'steam'; lang?: string; x: number; y: number; w: number; h: number }
 
 type SharedBufferEvent = { getBuffer: () => ArrayBuffer; additionalData: unknown }
@@ -387,6 +389,8 @@ type WebView = {
 }
 
 const webview = (window as unknown as { chrome?: { webview?: WebView } }).chrome?.webview
+
+export type Repeek = { choice: '' | 'on' | 'off'; browser: string; version: string }
 
 export const send = (m: Outgoing) => {
   if (webview) webview.postMessage(m)

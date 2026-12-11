@@ -7,4 +7,5 @@ namespace downloads {
     void set(bool steam, bool faceit);
     void check();
     void fetch_faceit(const std::string& id);
+    bool page_demo(const std::string& url);
 }

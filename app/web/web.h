@@ -26,7 +26,8 @@ namespace web {
     void site_message(const std::string& name, const std::string& msg);
     void faceit_live();
     void faceit_join(const std::string& ip, const std::string& port);
-    void faceit_room(const std::string& id);
+    bool faceit_room(const std::string& id, bool watch);
+    void faceit_demo(const std::string& id, std::function<void(bool)> done);
     void site(const std::string& name, bool on, bool anon, const std::string& login, int x, int y, int w, int h);
     void post(const std::string& json);
     void post_buffer(const std::string& bytes, const std::string& json);

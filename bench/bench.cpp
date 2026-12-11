@@ -72,6 +72,8 @@ int swing_fit(const char* list, const char* out);
 int store_bench(int argc, char** argv);
 int events_bench(int argc, char** argv);
 int dbdump(int argc, char** argv);
+int cheat_bench(int argc, char** argv);
+int maps_bench();
 
 static int bz2_bench(const char* in, const char* out, int threads, int runs) {
     FILE* f = fopen(in, "rb");
@@ -119,6 +121,10 @@ static int bz2_bench(const char* in, const char* out, int threads, int runs) {
 int main(int argc, char** argv) {
     if (argc == 4 && !strcmp(argv[1], "swing"))
         return swing_fit(argv[2], argv[3]);
+    if (argc == 2 && !strcmp(argv[1], "maps"))
+        return maps_bench();
+    if (argc >= 2 && !strcmp(argv[1], "cheat"))
+        return cheat_bench(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "dbdump"))
         return dbdump(argc, argv);
     if (argc >= 3 && !strcmp(argv[1], "events"))

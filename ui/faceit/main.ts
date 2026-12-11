@@ -1,34 +1,28 @@
-import { take } from './me'
+import { OLD_CACHE, SESSION_URL } from './contract'
 import { decorateLive, initLive, lookForMatch } from './live'
-import { initNet } from './net'
-import { changed, initRail, mount } from './rail'
-import { decorate, initRoom } from './room'
-import { hooks } from './state'
+import { get } from './net'
+import { report } from './report'
+import { st } from './state'
 
 if (!window.__cs2v && location.host === 'www.faceit.com') {
   window.__cs2v = true
-  hooks.session = take
-  hooks.changed = () => {
-    changed()
-    decorate()
-    lookForMatch()
-  }
-  initNet()
-  initRail()
+  try {
+    for (const k of Object.keys(localStorage)) if (k.startsWith(OLD_CACHE)) localStorage.removeItem(k)
+  } catch {}
   initLive()
-  initRoom()
+  get(SESSION_URL).then(me => {
+    const p = me && (me.payload || me)
+    st.id = (p && (p.id || p.guid)) || ''
+    if (st.id) lookForMatch()
+  }).catch(() => report('session request failed'))
   let queued = false
   new MutationObserver(() => {
     if (queued) return
     queued = true
     requestAnimationFrame(() => {
       queued = false
-      mount()
-      decorate()
       decorateLive()
     })
   }).observe(document, { childList: true, subtree: true })
-  mount()
-  decorate()
   decorateLive()
 }

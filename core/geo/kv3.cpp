@@ -28,9 +28,12 @@ enum kv_wire_t : uint8_t {
     w_float = 19,
     w_int16 = 20,
     w_uint16 = 21,
-    w_int32_as_byte = 23,
+    w_int8 = 22,
+    w_uint8 = 23,
     w_array_byte_length = 24,
     w_array_aux = 25,
+    w_uint32_zero = 26,
+    w_uint32_one = 27,
 };
 
 struct cursor_t {
@@ -48,6 +51,7 @@ struct kv_ctx_t {
     bufs_t buf, aux;
     cursor_t types, object_lengths, blob_lengths, blobs;
     bool bad = false;
+    int bad_type = -1;
     int depth = 0;
 };
 
@@ -75,10 +79,11 @@ static T rd(kv_ctx_t& c, cursor_t& cur) {
 static uint8_t read_type(kv_ctx_t& c) {
     uint8_t t = rd<uint8_t>(c, c.types);
     if (c.version >= 3) {
-        if (t & 0x80) {
-            t &= 0x3f;
+        if (t & 0x80)
             rd<uint8_t>(c, c.types);
-        }
+        if (t & 0x40) // no known writer sets it, vrf skips one byte too
+            rd<uint8_t>(c, c.types);
+        t &= 0x3f;
     } else if (t & 0x80) {
         t &= 0x7f;
         rd<uint8_t>(c, c.types);
@@ -123,7 +128,10 @@ static void read_value(kv_ctx_t& c, uint8_t type, kv_node_t& out) {
     case w_double_zero: out.type = kv_double; out.d = 0.0; break;
     case w_double_one: out.type = kv_double; out.d = 1.0; break;
     case w_boolean: out.type = kv_bool; out.b = rd<uint8_t>(c, b.b1) == 1; break;
-    case w_int32_as_byte: out.type = kv_int; out.i = rd<uint8_t>(c, b.b1); break;
+    case w_int8: out.type = kv_int; out.i = rd<int8_t>(c, b.b1); break;
+    case w_uint8: out.type = kv_int; out.i = rd<uint8_t>(c, b.b1); break;
+    case w_uint32_zero: out.type = kv_uint; out.u = 0; break;
+    case w_uint32_one: out.type = kv_uint; out.u = 1; break;
     case w_int16: out.type = kv_int; out.i = rd<int16_t>(c, b.b2); break;
     case w_uint16: out.type = kv_uint; out.u = rd<uint16_t>(c, b.b2); break;
     case w_int32: out.type = kv_int; out.i = rd<int32_t>(c, b.b4); break;
@@ -214,6 +222,7 @@ static void read_value(kv_ctx_t& c, uint8_t type, kv_node_t& out) {
     }
     default:
         c.bad = true;
+        c.bad_type = type;
         break;
     }
     c.depth--;
@@ -411,16 +420,18 @@ bool read(const uint8_t* block, size_t n, kv_node_t& root, std::string& err) {
         err = "kv3: bad header counts";
         return false;
     }
-    if (version < 5 && method == 2) {
-        err = "kv3: zstd below version 5 not supported";
-        return false;
-    }
+    bool joined = version < 5 && method == 2; // zstd before v5: buffer and blobs are two frames read in one go
 
     kv_ctx_t c;
     c.version = version;
     std::vector<uint8_t> raw1, raw2, raw_blobs;
-    if (!fetch(block, n, pos, comp1, unc1, method, raw1, err))
+    if (!fetch(block, n, pos, comp1, (size_t)unc1 + (joined ? blob_bytes : 0), method, raw1, err))
         return false;
+
+    if (joined) {
+        raw_blobs.assign(raw1.begin() + unc1, raw1.end());
+        raw1.resize(unc1);
+    }
     bufs_t b1;
     size_t end1 = 0;
     if (!split(raw1, 0, c1, c2, c4, c8, version < 5, b1, end1)) {
@@ -522,7 +533,7 @@ bool read(const uint8_t* block, size_t n, kv_node_t& root, std::string& err) {
             err = "kv3: lz4 blobs not supported";
             return false;
         }
-        if (!fetch(block, n, pos, comp_blobs, blob_bytes, method, raw_blobs, err))
+        if (!joined && !fetch(block, n, pos, comp_blobs, blob_bytes, method, raw_blobs, err))
             return false;
         c.blobs.p = raw_blobs.data();
         c.blobs.n = raw_blobs.size();
@@ -536,7 +547,7 @@ bool read(const uint8_t* block, size_t n, kv_node_t& root, std::string& err) {
     uint8_t root_type = read_type(c);
     read_value(c, root_type, root);
     if (c.bad) {
-        err = "kv3: inconsistent data while reading the tree";
+        err = c.bad_type >= 0 ? "kv3: unknown value type " + std::to_string(c.bad_type) : "kv3: inconsistent data while reading the tree";
         return false;
     }
     if (c.types.n || c.object_lengths.n || c.blob_lengths.n || c.blobs.n || c.buf.b1.n || c.buf.b2.n ||

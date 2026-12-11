@@ -9,12 +9,14 @@
 #include "WebView2EnvironmentOptions.h"
 #include "bridge/bridge.h"
 #include "dbg.h"
+#include "files/downloads.h"
 #include "json/json.h"
 #include "media/clips.h"
 #include "platform/compose.h"
 #include "platform/files.h"
 #include "platform/net.h"
 #include "text.h"
+#include "web/extensions.h"
 #include "web/web.h"
 
 using Microsoft::WRL::Callback;
@@ -53,7 +55,11 @@ namespace web {
     const UINT_PTR IDLE_TIMER = 3;
     const UINT IDLE_CLOSE_MS = 5000;
     const UINT_PTR WARM_TIMER = 4;
+    const UINT_PTR EXTENSIONS_TIMER = 5;
+    const UINT EXTENSIONS_CHECK_MS = 60 * 60 * 1000;
     const UINT WARM_MS = 15000;
+    const wchar_t* ROOM_URL = L"https://www.faceit.com/en/cs2/room/";
+    const wchar_t* WATCH_HASH = L"#cs2v-watch"; // same as WATCH_HASH in ui/faceit/contract.ts
     const UINT FETCH_TIMEOUT = 15000;
     std::deque<fetch_t> g_fetches;
     ICoreWebView2Controller* g_hidden_ctl = nullptr;
@@ -233,77 +239,6 @@ namespace web {
             }
         }
         return out;
-    }
-
-    // the saved FACEIT page copy is off together with the early requests in ui/faceit/net.ts
-    bool g_page_cache_off = true;
-
-    std::wstring page_cache_file(const std::wstring& path) {
-        bool slash = path.size() == 16 && path[15] == L'/';
-        if ((path.size() != 15 && !slash) || path[0] != L'/' || !iswlower(path[1]) || !iswlower(path[2]) || path.compare(3, 12, L"/matchmaking") != 0)
-            return L"";
-        return g_data_dir + L"\\site\\faceit-" + path.substr(1, 2) + L"-matchmaking.html";
-    }
-
-    bool serve_page(ICoreWebView2WebResourceRequestedEventArgs* args, const std::wstring& uri) {
-        const std::wstring origin = L"https://www.faceit.com";
-        if (g_page_cache_off || uri.compare(0, origin.size(), origin) != 0 || uri.find_first_of(L"?#") != std::wstring::npos)
-            return false;
-        std::wstring file = page_cache_file(uri.substr(origin.size()));
-        if (file.empty())
-            return false;
-        HANDLE h = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
-            return false;
-        FILETIME ft = {};
-        GetFileTime(h, nullptr, nullptr, &ft);
-        LARGE_INTEGER size = {};
-        GetFileSizeEx(h, &size);
-        std::string html;
-        if (size.QuadPart > 0 && size.QuadPart < (1 << 20)) {
-            html.resize((size_t)size.QuadPart);
-            DWORD got = 0;
-            if (!ReadFile(h, html.data(), (DWORD)html.size(), &got, nullptr) || got != html.size())
-                html.clear();
-        }
-        CloseHandle(h);
-        size_t head = html.find("<head>");
-        if (head == std::string::npos)
-            return false;
-        ULARGE_INTEGER t;
-        t.LowPart = ft.dwLowDateTime;
-        t.HighPart = ft.dwHighDateTime;
-        long long unix = (long long)(t.QuadPart / 10000000ULL) - 11644473600LL;
-        html.insert(head + 6, "<meta name=\"cs2v-cached\" content=\"" + std::to_string(unix) + "\">");
-        IStream* body = SHCreateMemStream((const BYTE*)html.data(), (UINT)html.size());
-        if (!body)
-            return false;
-        ICoreWebView2WebResourceResponse* resp = nullptr;
-        g_env->CreateWebResourceResponse(body, 200, L"OK", L"Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store", &resp);
-        body->Release();
-        if (!resp)
-            return false;
-        args->put_Response(resp);
-        resp->Release();
-        return true;
-    }
-
-    void keep_page(const std::wstring& path, const std::string& html) {
-        std::wstring file = page_cache_file(path);
-        if (file.empty() || html.size() > (1 << 20) || html.compare(0, 15, "<!DOCTYPE html>") != 0 || html.find("/_next/static/") == std::string::npos)
-            return;
-        CreateDirectoryW((g_data_dir + L"\\site").c_str(), nullptr);
-        std::wstring tmp = file + L".tmp";
-        HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE)
-            return;
-        DWORD put = 0;
-        bool ok = WriteFile(h, html.data(), (DWORD)html.size(), &put, nullptr) && put == html.size();
-        CloseHandle(h);
-        if (ok && MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING))
-            dbg::print("[faceit] page copy saved, %zu bytes", html.size());
-        else
-            DeleteFileW(tmp.c_str());
     }
 
     bool clip_file(ICoreWebView2WebResourceRequestedEventArgs* args, ICoreWebView2WebResourceRequest* req, const std::wstring& uri) {
@@ -490,6 +425,7 @@ namespace web {
             c2->Release();
         }
         g_ctl->get_CoreWebView2(&g_view);
+        extensions::attach(g_view);
         resize();
         setup_view();
         if (!IsWindowVisible(g_hwnd) || IsIconic(g_hwnd)) {
@@ -845,6 +781,14 @@ namespace web {
         return uri && (wcsncmp(uri, L"steam://", 8) == 0 || wcsncmp(uri, L"faceitac://", 11) == 0);
     }
 
+    bool take_demo(const wchar_t* uri) {
+        if (!uri || !downloads::page_demo(text::utf8(uri)))
+            return false;
+
+        dbg::print("[faceit] demo download moved to cs2voice");
+        return true;
+    }
+
     HRESULT on_popup(ICoreWebView2*, ICoreWebView2NewWindowRequestedEventArgs* args) {
         LPWSTR uri = nullptr;
         args->get_Uri(&uri);
@@ -852,6 +796,8 @@ namespace web {
             args->put_Handled(TRUE);
             ShellExecuteW(g_hwnd, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL);
             dbg::print("[site] opened %ls instead of a new window", wcsncmp(uri, L"steam://", 8) == 0 ? L"a steam link" : L"the faceit client");
+        } else if (take_demo(uri)) {
+            args->put_Handled(TRUE);
         } else if (uri) {
             std::wstring w = uri;
             size_t host = w.find(L"://");
@@ -925,29 +871,8 @@ namespace web {
             }
             if (v22)
                 v22->Release();
-            if (std::string(st.name) == "faceit")
-                st.view->AddWebResourceRequestedFilter(L"https://www.faceit.com/*", COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT);
             st.view->add_WebResourceRequested(Callback<ICoreWebView2WebResourceRequestedEventHandler>(
                                                   [](ICoreWebView2*, ICoreWebView2WebResourceRequestedEventArgs* args) -> HRESULT {
-                                                      COREWEBVIEW2_WEB_RESOURCE_CONTEXT ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
-                                                      args->get_ResourceContext(&ctx);
-                                                      if (ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT) {
-                                                          ICoreWebView2WebResourceRequest* req = nullptr;
-                                                          LPWSTR uri = nullptr, method = nullptr;
-                                                          if (SUCCEEDED(args->get_Request(&req)) && req) {
-                                                              req->get_Uri(&uri);
-                                                              req->get_Method(&method);
-                                                              req->Release();
-                                                          }
-                                                          std::wstring u = uri ? uri : L"";
-                                                          bool get = method && wcscmp(method, L"GET") == 0;
-                                                          CoTaskMemFree(uri);
-                                                          CoTaskMemFree(method);
-                                                          if (get && wcsncmp(u.c_str(), L"https://www.faceit.com/", 23) == 0) {
-                                                              serve_page(args, u);
-                                                              return S_OK;
-                                                          }
-                                                      }
                                                       ICoreWebView2WebResourceResponse* resp = nullptr;
                                                       if (SUCCEEDED(g_env->CreateWebResourceResponse(nullptr, 403, L"Blocked", L"", &resp)) && resp) {
                                                           args->put_Response(resp);
@@ -1013,6 +938,28 @@ namespace web {
             } else {
                 dbg::print("[faceit] no faceit.js inside the exe");
             }
+
+            ICoreWebView2_4* v4 = nullptr;
+            if (SUCCEEDED(st.view->QueryInterface(IID_PPV_ARGS(&v4)))) {
+                v4->add_DownloadStarting(Callback<ICoreWebView2DownloadStartingEventHandler>([](ICoreWebView2*, ICoreWebView2DownloadStartingEventArgs* args) -> HRESULT {
+                                             ICoreWebView2DownloadOperation* op = nullptr;
+                                             LPWSTR uri = nullptr;
+                                             if (SUCCEEDED(args->get_DownloadOperation(&op)) && op) {
+                                                 op->get_Uri(&uri);
+                                                 op->Release();
+                                             }
+
+                                             if (take_demo(uri)) {
+                                                 args->put_Cancel(TRUE);
+                                                 args->put_Handled(TRUE);
+                                             }
+
+                                             CoTaskMemFree(uri);
+                                             return S_OK;
+                                         }).Get(),
+                                         &token);
+                v4->Release();
+            }
             st.view->add_WebMessageReceived(Callback<ICoreWebView2WebMessageReceivedEventHandler>(
                                                 [](ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* args) -> HRESULT {
                                                     LPWSTR src = nullptr, msg = nullptr;
@@ -1025,19 +972,6 @@ namespace web {
                                                     CoTaskMemFree(msg);
                                                     if (on_faceit_page(w))
                                                         return S_OK;
-                                                    if (w.rfind(L"cs2v-html:", 0) == 0) {
-                                                        size_t br = w.find(L'\n');
-                                                        if (br != std::wstring::npos)
-                                                            keep_page(w.substr(10, br - 10), text::utf8(w.substr(br + 1)));
-                                                        return S_OK;
-                                                    }
-                                                    if (w.rfind(L"cs2v-html-bad:", 0) == 0) {
-                                                        std::wstring file = page_cache_file(w.substr(14));
-                                                        g_page_cache_off = true;
-                                                        if (!file.empty() && DeleteFileW(file.c_str()))
-                                                            dbg::print("[faceit] page copy dropped, a script failed to load");
-                                                        return S_OK;
-                                                    }
                                                     if (w.size() > 120 || w.rfind(L"cs2v:", 0) != 0)
                                                         return S_OK;
                                                     std::string what;
@@ -1185,35 +1119,56 @@ namespace web {
                 st.view->PostWebMessageAsString(text::wide(msg).c_str());
     }
 
-    void faceit_room(const std::string& id) {
+    bool faceit_room(const std::string& id, bool watch) {
+        site_t& st = g_sites[0];
         if (!plain(id, ID_CHARS, 64))
-            return;
+            return false;
 
-        std::wstring url = L"https://www.faceit.com/en/cs2/room/" + text::wide(id);
-        if (g_sites[0].view)
-            g_sites[0].view->Navigate(url.c_str());
+        if (watch && g_site == &st) {
+            dbg::print("[faceit] tab in use, demo left for a click");
+            return false;
+        }
+
+        std::wstring url = ROOM_URL + text::wide(id) + (watch ? WATCH_HASH : L"");
+        if (st.view)
+            st.view->Navigate(url.c_str());
         else
             g_room = url;
 
-        dbg::print("[faceit] opening the match room");
+        if (watch)
+            site_warm(st.name, false);
+
+        dbg::print("[faceit] opening the match room%s", watch ? " for its demo" : "");
+        return true;
+    }
+
+    void faceit_call(const std::wstring& js, std::function<void(bool)> done) {
+        ICoreWebView2* v = g_sites[0].view;
+        if (!v)
+            return done(false);
+
+        v->ExecuteScript(js.c_str(), Callback<ICoreWebView2ExecuteScriptCompletedHandler>([done](HRESULT hr, LPCWSTR result) -> HRESULT {
+                             done(SUCCEEDED(hr) && result && wcscmp(result, L"true") == 0);
+                             return S_OK;
+                         }).Get());
     }
 
     void faceit_join(const std::string& ip, const std::string& port) {
         if (!server_ok(ip, port))
             return;
         std::wstring uri = L"steam://connect/" + text::wide(ip + ":" + port);
-        ICoreWebView2* v = g_sites[0].view;
-        if (!v) {
-            ShellExecuteW(g_hwnd, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-            return;
-        }
-        v->ExecuteScript(L"window.__cs2vJoin ? window.__cs2vJoin() : false", Callback<ICoreWebView2ExecuteScriptCompletedHandler>([uri](HRESULT hr, LPCWSTR result) -> HRESULT {
-                             bool clicked = SUCCEEDED(hr) && result && wcscmp(result, L"true") == 0;
-                             dbg::print("[faceit] join %s", clicked ? "through the match room" : "with steam://connect");
-                             if (!clicked)
-                                 ShellExecuteW(g_hwnd, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                             return S_OK;
-                         }).Get());
+        faceit_call(L"window.__cs2vJoin ? window.__cs2vJoin() : false", [uri](bool clicked) {
+            dbg::print("[faceit] join %s", clicked ? "through the match room" : "with steam://connect");
+            if (!clicked)
+                ShellExecuteW(g_hwnd, L"open", uri.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        });
+    }
+
+    void faceit_demo(const std::string& id, std::function<void(bool)> done) {
+        if (!plain(id, ID_CHARS, 64))
+            return done(false);
+
+        faceit_call(L"window.__cs2vWatch ? window.__cs2vWatch('" + text::wide(id) + L"') : false", done);
     }
 
     void site_lang(const std::string& lang) {
@@ -1329,9 +1284,9 @@ namespace web {
     }
 
     bool start(const std::wstring& profile_dir, const std::wstring& devtools_port) {
-        Microsoft::WRL::ComPtr<CoreWebView2EnvironmentOptions> options;
+        Microsoft::WRL::ComPtr<CoreWebView2EnvironmentOptions> options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
+        options->put_AreBrowserExtensionsEnabled(TRUE);
         if (!devtools_port.empty()) {
-            options = Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
             options->put_AdditionalBrowserArguments((L"--remote-debugging-port=" + devtools_port).c_str());
             dbg::print("[web] devtools on port %s", text::utf8(devtools_port).c_str());
         }
@@ -1345,11 +1300,17 @@ namespace web {
         return true;
     }
 
+    void CALLBACK on_extensions_timer(HWND, UINT, UINT_PTR, DWORD) {
+        extensions::sync();
+    }
+
     bool init(HWND hwnd, const std::wstring& dev_url, const std::wstring& data_dir) {
         g_data_dir = data_dir;
+        extensions::init(data_dir);
         g_dev_url = dev_url;
         compose::init(hwnd);
         g_hwnd = hwnd;
+        SetTimer(g_hwnd, EXTENSIONS_TIMER, EXTENSIONS_CHECK_MS, on_extensions_timer);
         if (g_env)
             host();
         return true;
@@ -1357,6 +1318,7 @@ namespace web {
 
     void cleanup() {
         g_fetches.clear();
+        extensions::cleanup();
         hidden_close();
         site_close();
         if (g_view)

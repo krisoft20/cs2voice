@@ -1,15 +1,15 @@
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
-import { listen, send, type Clip, type ClipFile, type PlayerState, type ReplayMatch, type CleanupCfg, type SetupInfo, type Demo, type EloHistory, type FaceitPlayer, type Folder, type HistoryMatch, type TrackMatch, type Player, type Profile, type Roster, type Stats, type Storage, type PerfMsg, type PerfRow, type SkinsMsg, type SkinItem } from './bridge'
+import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, ReactNode } from 'react'
+import { listen, send, type Clip, type ClipFile, type PlayerState, type ReplayMatch, type CleanupCfg, type SetupInfo, type Demo, type EloHistory, type FaceitPlayer, type Folder, type HistoryMatch, type TrackMatch, type Player, type Profile, type Roster, type Stats, type Storage, type PerfMsg, type PerfRow, type SkinsMsg, type SkinItem, type Repeek } from './bridge'
 import { LANGS, gameLang, resolve, translator, type Key, type Lang, type LangChoice } from './i18n'
 import { BoltIcon, BombIcon, CalendarIcon, CheckIcon, ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ClipIcon, ClockIcon, CloseIcon, CloudIcon, CrownIcon, DemoFileIcon, DiskIcon, DoorIcon, FlameIcon, FolderIcon, FolderPlusIcon, HelpIcon, InfoIcon, LanguageIcon, LockIcon, LogoMark, MicIcon, MicOffIcon, MinusIcon, PlayIcon, PlusIcon, RefreshIcon, SearchIcon, ServerIcon, SettingsIcon, ShieldIcon, Speaker, SteamIcon, SunIcon, TargetIcon, DiscordIcon, TrackIcon, TradeIcon, UserMinusIcon, UsersIcon, VideoIcon, WallIcon, FaceitIcon } from './icons'
-import { Avatar, UiContext, useUi, type Loader, RatingChip } from './common'
+import { Avatar, UiContext, remember, remembered, useUi, type Loader, RatingChip } from './common'
 import { decode, draw } from './crosshair'
 import { Check, CleanupCard, CleanupReview, CleanupSettings } from './Cleanup'
 import { planCleanup, signature } from './cleanplan'
 import { DemoList } from './DemoList'
 import { Met, meetings, type Meeting } from './Met'
-import { FoundLayer, SitePage, setSiteChoice, siteChoice, syncDownloads } from './Site'
+import { FoundLayer, RepeekSetting, SitePage, setSiteChoice, siteChoice, syncDownloads } from './Site'
 import { DemoToast, MatchPill, type LiveMatch, type Toast } from './Live'
 import { BackupSettings, type BackupMsg } from './Backup'
 import { ReplayList, ReplayFirst, ReplayNotice, ReplayView, replayScore, type ReplaysData } from './Replays'
@@ -30,6 +30,36 @@ import { command, length, mapName, masks, sideName, source, teamLabels, when, ro
 
 type Page = 'demos' | 'settings' | 'replays' | 'clips' | 'servers' | 'track' | 'faceit' | 'steam'
 type Place = { page: Page; selected: string | null; url?: string }
+type RailTab = Exclude<Page, 'settings'>
+type RailItem = RailTab | 'sep'
+type RailDrag = { from: number; to: number; dy: number; tops: number[]; sizes: number[]; gap: number; base: number; dropping: boolean }
+
+const RAIL: RailItem[] = ['demos', 'replays', 'track', 'clips', 'servers', 'sep', 'steam', 'faceit']
+const RAIL_KEY = 'cs2voice.rail'
+const RAIL_DRAG_PX = 5
+const RAIL_DROP_MS = 140
+
+const railOrder = (saved: string): RailItem[] => {
+  const out = (saved.split(',') as RailItem[]).filter((id, i, all) => RAIL.includes(id) && all.indexOf(id) === i)
+  return out.concat(RAIL.filter(id => !out.includes(id)))
+}
+
+const railPlace = (d: RailDrag, y: number): RailDrag => {
+  const last = d.tops.length - 1
+  const dy = Math.max(d.tops[0] - d.tops[d.from], Math.min(d.tops[last] + d.sizes[last] - d.tops[d.from] - d.sizes[d.from], y))
+  const top = d.tops[d.from] + dy, bottom = top + d.sizes[d.from]
+  let to = d.from
+  for (let j = d.from + 1; j <= last && bottom > d.tops[j] + d.sizes[j] / 2; j++) to = j
+  for (let j = d.from - 1; j >= 0 && top < d.tops[j] + d.sizes[j] / 2; j--) to = j
+  return { ...d, dy, to }
+}
+
+const railLanding = (d: RailDrag) => {
+  let by = 0
+  for (let j = d.from + 1; j <= d.to; j++) by += d.sizes[j] + d.gap
+  for (let j = d.to; j < d.from; j++) by -= d.sizes[j] + d.gap
+  return by
+}
 
 const REDIRECT_MS = 1500
 const isSite = (p: Page): p is 'faceit' | 'steam' => p === 'faceit' || p === 'steam'
@@ -50,6 +80,7 @@ export default function App() {
   const [toast, setToast] = useState<Toast | null>(null)
   const wantOpen = useRef(new Set<string>())
   const lastReady = useRef('')
+  const lastBlocked = useRef('')
   const [avatars, setAvatars] = useState<Record<string, string>>({})
   const [profiles, setProfiles] = useState<Record<string, Profile>>({})
   const [me, setMe] = useState('')
@@ -93,11 +124,13 @@ export default function App() {
   const [fixes, setFixes] = useState<Record<string, Fix>>({})
   const [faceit, setFaceit] = useState<Record<string, FaceitPlayer[]>>({})
   const [steamSession, setSteamSession] = useState(false)
+  const [repeek, setRepeek] = useState<Repeek | null>(null)
   const [search, setSearch] = useState<string | null>(null)
   const [storage, setStorage] = useState<Storage[]>([])
   const [cleanup, setCleanup] = useState<CleanupCfg>({ mode: 'ask', method: 'recycle', days: 7, copies: true, broken: true, mute: false, snooze: 0, skip: [] })
   const [review, setReview] = useState(false)
   const [settingsCat, setSettingsCat] = useState<SettingsCat>('general')
+  const [rail, setRail] = useState<RailItem[]>(() => railOrder(remembered(RAIL_KEY, '')))
   const autoDone = useRef(false)
   const [maximized, setMaximized] = useState(false)
   const [help, setHelp] = useState(false)
@@ -272,6 +305,10 @@ export default function App() {
   tRef.current = ui.t
   const demosRef = useRef(demos)
   demosRef.current = demos
+  const openRoom = useCallback((id: string) => {
+    send({ type: 'faceit_room', match: id })
+    setPage('faceit')
+  }, [])
   const openDemo = useRef((path: string) => {
     setToast(null)
     setPage('demos')
@@ -314,6 +351,7 @@ export default function App() {
       }
       else if (m.type === 'me') setMe(m.steamid)
       else if (m.type === 'steam_session') setSteamSession(m.on)
+      else if (m.type === 'repeek') setRepeek({ choice: m.choice, browser: m.browser, version: m.version })
       else if (m.type === 'history') setHistory(Object.fromEntries(m.matches.map(x => [x.key, x])))
       else if (m.type === 'history_add') setHistory(h => ({ ...h, [m.match.key]: m.match }))
       else if (m.type === 'matches') setTracked(Object.fromEntries(m.matches.map(x => [x.key, x])))
@@ -398,8 +436,13 @@ export default function App() {
       } else if (m.type === 'demo_failed') {
         const match = m.id.startsWith('faceit:') ? m.id.slice(7) : ''
         if (match && wantOpen.current.delete(match)) send({ type: 'faceit_state', match, state: 'nodemo' })
+        if (match && m.why === 'blocked') {
+          lastBlocked.current = match
+          send({ type: 'attention', title: 'FACEIT', body: tRef.current('faceitBlocked'), tag: 'blocked' })
+        }
       } else if (m.type === 'attention_click') {
         if (m.tag === 'demo' && lastReady.current) openDemo.current(lastReady.current)
+        if (m.tag === 'blocked' && lastBlocked.current) openRoom(lastBlocked.current)
       }
       else if (m.type === 'faceit') setFaceit(f => ({ ...f, [m.path]: m.players }))
       else if (m.type === 'faceit_history') {
@@ -427,6 +470,11 @@ export default function App() {
         if (m.setup) setSetupInfo(m.setup)
         if (m.loader === 'plant' || m.loader === 'radar' || m.loader === 'rounds' || m.loader === 'ammo') setLoader(m.loader)
         if (m.cleanup) setCleanup(m.cleanup)
+        if (m.rail !== undefined) {
+          const next = railOrder(m.rail)
+          remember(RAIL_KEY, next.join(','))
+          setRail(now => (now.join(',') === next.join(',') ? now : next))
+        }
       }
     })
     send({ type: 'ready' })
@@ -573,6 +621,12 @@ export default function App() {
       <div className={`app page-${page}`}>
         <Rail
           page={page}
+          order={rail}
+          onOrder={o => {
+            setRail(o)
+            remember(RAIL_KEY, o.join(','))
+            send({ type: 'set', key: 'rail', value: o.join(',') })
+          }}
           onPage={p => {
             setSettingsCat(p === 'settings' && (page === 'steam' || page === 'faceit') ? page : 'general')
             setPage(p)
@@ -639,10 +693,7 @@ export default function App() {
                   met={met}
                   hasMatch={key => !!byKey[key]}
                   openMatch={key => byKey[key] && setSelected(byKey[key])}
-                  openRoom={id => {
-                    send({ type: 'faceit_room', match: id })
-                    setPage('faceit')
-                  }}
+                  openRoom={openRoom}
                   reading={!!reading[demo.path] || !roster}
                   chosen={chosen}
                   setChosen={setChosen}
@@ -689,7 +740,7 @@ export default function App() {
             }}
           />
         ) : page === 'faceit' || page === 'steam' ? (
-          <SitePage key={page} name={page} map={siteMap(page)} steam={steamSession} />
+          <SitePage key={page} name={page} map={siteMap(page)} steam={steamSession} repeek={repeek} />
         ) : page === 'servers' ? (
           <ServersPage art={art} />
         ) : page === 'clips' ? (
@@ -761,6 +812,7 @@ export default function App() {
         ) : (
           <Settings
             cat={settingsCat}
+            repeek={repeek}
             backup={backup}
             version={version}
             steam={steam}
@@ -1112,47 +1164,150 @@ function TitleBar(props: {
   )
 }
 
-function Rail(props: { page: Page; onPage: (p: Page) => void }) {
+function Rail(props: { page: Page; order: RailItem[]; onPage: (p: Page) => void; onOrder: (o: RailItem[]) => void }) {
   const { t, lang } = useUi()
-  const { page, onPage } = props
+  const { page, order, onPage, onOrder } = props
+  const nav = useRef<HTMLElement>(null)
+  const press = useRef<{ id: RailItem; y: number } | null>(null)
+  const moved = useRef(false)
+  const refocus = useRef('')
+  const timer = useRef(0)
+  const cancel = useRef(() => {})
+  const live = useRef<RailDrag | null>(null)
+  const [drag, setDrag] = useState<RailDrag | null>(null)
+  const [said, setSaid] = useState('')
+  // handlers read live: a fast release lands before the render that carries drag
+  const put = (d: RailDrag | null) => {
+    live.current = d
+    setDrag(d)
+  }
+  const sorting = !!drag
   const warmFaceit = () => {
     const choice = siteChoice('faceit')
     if (page !== 'faceit' && choice) send({ type: 'site_warm', name: 'faceit', anon: choice === 'out', lang })
   }
+  const label = (id: RailTab) => (id === 'steam' ? 'Steam' : id === 'faceit' ? 'FACEIT' : t(id))
+  const icon = (id: RailTab) =>
+    id === 'demos' ? <DemoFileIcon /> : id === 'replays' ? <VideoIcon /> : id === 'track' ? <TrackIcon /> : id === 'clips' ? <ClipIcon /> : id === 'servers' ? <ServerIcon /> : id === 'steam' ? <SteamIcon size={22} /> : <FaceitIcon />
+  const reordered = (from: number, to: number) => {
+    const next = [...order]
+    next.splice(to, 0, ...next.splice(from, 1))
+    return next
+  }
+
+  const down = (id: RailItem) => (e: ReactPointerEvent<HTMLElement>) => {
+    moved.current = false
+    if (e.button !== 0 || live.current) return
+    press.current = { id, y: e.clientY }
+    e.currentTarget.setPointerCapture(e.pointerId)
+  }
+  const move = (e: ReactPointerEvent<HTMLElement>) => {
+    const p = press.current, d = live.current
+    if (!p || !nav.current || d?.dropping) return
+    const y = e.clientY - p.y
+    if (d) return put(railPlace(d, y))
+    if (Math.abs(y) < RAIL_DRAG_PX) return
+    const rects = [...nav.current.querySelectorAll<HTMLElement>('[data-rail]')].map(el => el.getBoundingClientRect())
+    const from = order.indexOf(p.id)
+    if (from < 0 || rects.length !== order.length) return
+    moved.current = true
+    put(railPlace({ from, to: from, dy: 0, tops: rects.map(r => r.top), sizes: rects.map(r => r.height), gap: parseFloat(getComputedStyle(nav.current).rowGap) || 0, base: nav.current.getBoundingClientRect().top, dropping: false }, y))
+  }
+  const finish = (keep: boolean) => {
+    if (!press.current) return
+    press.current = null
+    const d = live.current
+    if (!d) return
+    const to = keep ? d.to : d.from
+    const done = () => {
+      if (to !== d.from) onOrder(reordered(d.from, to))
+      put(null)
+    }
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return done()
+    put({ ...d, to, dropping: true })
+    timer.current = window.setTimeout(done, RAIL_DROP_MS + 40)
+  }
+  cancel.current = () => finish(false)
+
+  const key = (id: RailTab) => (e: ReactKeyboardEvent) => {
+    const step = !e.altKey || live.current ? 0 : e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0
+    if (!step) return
+    e.preventDefault()
+    const from = order.indexOf(id)
+    if (from + step < 0 || from + step >= order.length) return
+    const next = reordered(from, from + step)
+    const tabs = next.filter(x => x !== 'sep')
+    refocus.current = id
+    onOrder(next)
+    setSaid(t('railMoved', { name: label(id), n: tabs.indexOf(id) + 1, total: tabs.length }))
+  }
+
+  useLayoutEffect(() => {
+    if (!refocus.current) return
+    nav.current?.querySelector<HTMLElement>(`[data-rail="${refocus.current}"]`)?.focus()
+    refocus.current = ''
+  }, [order])
+
+  useEffect(() => {
+    if (!sorting) return
+    const esc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') cancel.current()
+    }
+    const blur = () => cancel.current()
+    window.addEventListener('keydown', esc)
+    window.addEventListener('blur', blur)
+    return () => {
+      window.removeEventListener('keydown', esc)
+      window.removeEventListener('blur', blur)
+    }
+  }, [sorting])
+
+  useEffect(() => () => clearTimeout(timer.current), [])
+
+  const land = drag ? railLanding(drag) : 0
+  const shift = (i: number): CSSProperties | undefined => {
+    if (!drag) return undefined
+    if (i === drag.from) return { transform: drag.dropping ? `translateY(${land}px) scale(1)` : `translateY(${drag.dy}px) scale(1.04)` }
+    const step = drag.sizes[drag.from] + drag.gap
+    const by = i > drag.from && i <= drag.to ? -step : i < drag.from && i >= drag.to ? step : 0
+    return by ? { transform: `translateY(${by}px)` } : undefined
+  }
+  // the slide class sits on each item: on the nav it came off a step after the transforms and the reset got animated
+  const held = (i: number) => (!drag ? '' : i !== drag.from ? ' sliding' : drag.dropping ? ' held dropping' : ' held')
+  const grab = (id: RailItem) => ({ 'data-rail': id, onPointerDown: down(id), onPointerMove: move, onPointerUp: () => finish(true), onPointerCancel: () => finish(false), onLostPointerCapture: () => finish(false) })
+
   return (
-    <nav className="rail" aria-label="cs2voice">
+    <nav ref={nav} className="rail" aria-label="cs2voice">
       <span className="logo" aria-hidden="true">
         <LogoMark />
       </span>
-      <button className={`rail-btn${page === 'demos' ? ' on' : ''}`} onClick={() => onPage('demos')} aria-label={t('demos')}>
-        <DemoFileIcon />
-        <small>{t('demos')}</small>
-      </button>
-      <button className={`rail-btn${page === 'replays' ? ' on' : ''}`} onClick={() => onPage('replays')} aria-label={t('replays')}>
-        <VideoIcon />
-        <small>{t('replays')}</small>
-      </button>
-      <button className={`rail-btn${page === 'track' ? ' on' : ''}`} onClick={() => onPage('track')} aria-label={t('track')}>
-        <TrackIcon />
-        <small>{t('track')}</small>
-      </button>
-      <button className={`rail-btn${page === 'clips' ? ' on' : ''}`} onClick={() => onPage('clips')} aria-label={t('clips')}>
-        <ClipIcon />
-        <small>{t('clips')}</small>
-      </button>
-      <button className={`rail-btn${page === 'servers' ? ' on' : ''}`} onClick={() => onPage('servers')} aria-label={t('servers')}>
-        <ServerIcon />
-        <small>{t('servers')}</small>
-      </button>
-      <span className="rail-sep" aria-hidden="true" />
-      <button className={`rail-btn${page === 'steam' ? ' on' : ''}`} onClick={() => onPage('steam')} aria-label="Steam">
-        <SteamIcon size={22} />
-        <small>Steam</small>
-      </button>
-      <button className={`rail-btn${page === 'faceit' ? ' on' : ''}`} onClick={() => onPage('faceit')} onMouseEnter={warmFaceit} aria-label="FACEIT">
-        <FaceitIcon />
-        <small>FACEIT</small>
-      </button>
+      {drag && <span className={`rail-slot${order[drag.from] === 'sep' ? ' thin' : ''}`} style={{ top: drag.tops[drag.from] - drag.base, height: drag.sizes[drag.from], transform: `translateY(${land}px)` }} aria-hidden="true" />}
+      {order.map((id, i) =>
+        id === 'sep' ? (
+          <span key={id} className={`rail-sep${held(i)}`} style={shift(i)} aria-hidden="true" {...grab(id)} />
+        ) : (
+          <button
+            key={id}
+            className={`rail-btn${page === id ? ' on' : ''}${held(i)}`}
+            style={shift(i)}
+            onClick={() => {
+              if (moved.current) moved.current = false
+              else onPage(id)
+            }}
+            onKeyDown={key(id)}
+            onMouseEnter={id === 'faceit' ? warmFaceit : undefined}
+            aria-label={label(id)}
+            aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+            {...grab(id)}
+          >
+            {icon(id)}
+            <small>{label(id)}</small>
+          </button>
+        ),
+      )}
+      <span className="rail-said" aria-live="polite">
+        {said}
+      </span>
       <button className="rail-btn bottom" onClick={() => DISCORD && send({ type: 'open_url', url: DISCORD })} aria-label="Discord">
         <DiscordIcon />
         <small>Discord</small>
@@ -1820,7 +1975,7 @@ function NumField(props: { label: string; value: number; onSet: (v: number) => v
   )
 }
 
-function SiteSettings(props: { name: 'steam' | 'faceit' }) {
+function SiteSettings(props: { name: 'steam' | 'faceit'; repeek: Repeek | null }) {
   const { t } = useUi()
   const { name } = props
   const steam = name === 'steam'
@@ -1850,6 +2005,7 @@ function SiteSettings(props: { name: 'steam' | 'faceit' }) {
           </button>
         </div>
       </section>
+      {!steam && <RepeekSetting repeek={props.repeek} />}
       <section className="setting">
         <div className="setting-head">
           <h2>{t('accountTitle')}</h2>
@@ -1907,6 +2063,7 @@ function Settings(props: {
   onLoader: (l: Loader) => void
   closeMode: CloseMode
   onCloseMode: (c: CloseMode) => void
+  repeek: Repeek | null
   setup: SetupInfo | null
   setupErr: string
   onInstall: (desktop: boolean, autostart: boolean) => void
@@ -2060,7 +2217,7 @@ function Settings(props: {
             </div>
           </section>
           )}
-          {(cat === 'steam' || cat === 'faceit') && <SiteSettings name={cat} />}
+          {(cat === 'steam' || cat === 'faceit') && <SiteSettings name={cat} repeek={props.repeek} />}
           {cat === 'demos' && <CleanupSettings cfg={cleanup} folders={folders} plan={plan} onReview={onReview} />}
           {cat === 'playback' && (
           <section className="setting">

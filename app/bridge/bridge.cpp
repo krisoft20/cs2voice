@@ -37,6 +37,7 @@
 #include "servers/providers.h"
 #include "servers/regions.h"
 #include "text.h"
+#include "web/extensions.h"
 #include "web/web.h"
 
 namespace bridge {
@@ -68,6 +69,7 @@ namespace bridge {
     int g_talk_refresh = 192;
     std::string g_close = "ask";
     bool g_steam = true;
+    std::string g_rail;
 
     std::vector<std::string> all_folders() {
         std::vector<std::string> out = g_defaults;
@@ -101,6 +103,7 @@ namespace bridge {
         sk_talk_lead,
         sk_talk_min,
         sk_talk_refresh,
+        sk_rail,
     };
 
     set_key_t set_key(const std::string& s) {
@@ -127,6 +130,7 @@ namespace bridge {
             {"talk_lead", sk_talk_lead},
             {"talk_min", sk_talk_min},
             {"talk_refresh", sk_talk_refresh},
+            {"rail", sk_rail},
         };
         std::unordered_map<std::string, set_key_t>::const_iterator it = keys.find(s);
         return it == keys.end() ? sk_none : it->second;
@@ -204,6 +208,9 @@ namespace bridge {
             case sk_talk_refresh:
                 g_talk_refresh = std::clamp(atoi(value.c_str()), 32, 1920);
                 break;
+            case sk_rail:
+                g_rail = value;
+                break;
             default:
                 break;
             }
@@ -249,6 +256,9 @@ namespace bridge {
         fprintf(f, "talk_refresh=%d\n", g_talk_refresh);
         fprintf(f, "close=%s\n", g_close.c_str());
         fprintf(f, "steam=%d\n", g_steam ? 1 : 0);
+        if (!g_rail.empty())
+            fprintf(f, "rail=%s\n", g_rail.c_str());
+
         for (const std::string& c : g_custom)
             fprintf(f, "folder=%s\n", c.c_str());
         fprintf(f, "cleanup=%s\ncleanup_method=%s\ncleanup_days=%d\ncleanup_copies=%d\ncleanup_broken=%d\ncleanup_mute=%d\nsnooze=%lld\n", g_cleanup.c_str(),
@@ -269,7 +279,7 @@ namespace bridge {
                            ",\"store\":" + (setup::packaged() ? "true" : "false") + ",\"desktop\":" + (st.desktop ? "true" : "false") + ",\"autostart\":" + (st.autostart ? "true" : "false") + ",\"dir\":\"" +
                            json::escape(text::utf8(st.dir)) + "\"}";
         web::post("{\"type\":\"settings\",\"version\":\"" CS2VOICE_VERSION "\",\"setup\":" + inst + ",\"lang\":\"" + json::escape(g_lang) + "\",\"loader\":\"" +
-                  json::escape(g_loader) + "\",\"updates\":" + (g_updates ? "true" : "false") + ",\"talk\":" + (g_talk ? "true" : "false") + ",\"talkStyle\":" + std::to_string(g_talk_style) + ",\"talkLead\":" + std::to_string(g_talk_lead) + ",\"talkMin\":" + std::to_string(g_talk_min) + ",\"talkRefresh\":" + std::to_string(g_talk_refresh) + ",\"close\":\"" + json::escape(g_close) + "\",\"steam\":" + (g_steam ? "true" : "false") + ",\"cleanup\":{\"mode\":\"" + json::escape(g_cleanup) + "\",\"method\":\"" + json::escape(g_cleanup_method) +
+                  json::escape(g_loader) + "\",\"updates\":" + (g_updates ? "true" : "false") + ",\"talk\":" + (g_talk ? "true" : "false") + ",\"talkStyle\":" + std::to_string(g_talk_style) + ",\"talkLead\":" + std::to_string(g_talk_lead) + ",\"talkMin\":" + std::to_string(g_talk_min) + ",\"talkRefresh\":" + std::to_string(g_talk_refresh) + ",\"close\":\"" + json::escape(g_close) + "\",\"steam\":" + (g_steam ? "true" : "false") + ",\"rail\":\"" + json::escape(g_rail) + "\",\"cleanup\":{\"mode\":\"" + json::escape(g_cleanup) + "\",\"method\":\"" + json::escape(g_cleanup_method) +
                   "\",\"days\":" + std::to_string(g_cleanup_days) + ",\"copies\":" + (g_cleanup_copies ? "true" : "false") +
                   ",\"broken\":" + (g_cleanup_broken ? "true" : "false") + ",\"mute\":" + (g_cleanup_mute ? "true" : "false") +
                   ",\"snooze\":" + std::to_string(g_snooze) + ",\"skip\":[" + skip + "]}}");
@@ -905,6 +915,12 @@ namespace bridge {
             save = true;
             talking = true;
             break;
+        case sk_rail:
+            if (value.size() > 128 || value.find_first_not_of("abcdefghijklmnopqrstuvwxyz,") != std::string::npos)
+                return;
+            g_rail = value;
+            save = true;
+            break;
         default:
             return;
         }
@@ -1415,8 +1431,16 @@ namespace bridge {
         web::faceit_join(json::str(json::at(j, "ip")), std::to_string((int)json::num(json::at(j, "port"))));
     }
 
+    void cmd_repeek(const json_t& j) {
+        const json_t* on = json::at(j, "on");
+        if (on && on->kind == jk_bool)
+            extensions::set(on->b);
+        else
+            extensions::state();
+    }
+
     void cmd_faceit_room(const json_t& j) {
-        web::faceit_room(json::str(json::at(j, "match")));
+        web::faceit_room(json::str(json::at(j, "match")), false);
     }
 
     void cmd_attention(const json_t& j) {
@@ -1548,6 +1572,7 @@ namespace bridge {
         {"faceit_state", cmd_faceit_state},
         {"faceit_join", cmd_faceit_join},
         {"faceit_room", cmd_faceit_room},
+        {"repeek", cmd_repeek},
         {"attention", cmd_attention},
     };
 

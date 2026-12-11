@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { send } from './bridge'
+import { send, type Repeek } from './bridge'
 import { useUi } from './common'
 import type { Key } from './i18n'
 import { LockIcon, SteamIcon } from './icons'
@@ -63,8 +63,58 @@ export function FoundLayer() {
 
 export const syncDownloads = () => send({ type: 'downloads', steam: read('steam') === 'in', faceit: read('faceit') === 'in' })
 
-export function SitePage(props: { name: Name; map: string | null; steam: boolean }) {
-  const { name, map, steam } = props
+const useRepeek = (r: Repeek | null) => {
+  useEffect(() => {
+    if (!r) send({ type: 'repeek' })
+  }, [r])
+}
+
+function RepeekAsk(props: { browser: string }) {
+  const { t } = useUi()
+  return (
+    <div className="modal">
+      <div className="dialog close-dialog" role="dialog" aria-label={t('repeekAskTitle', { browser: props.browser })}>
+        <h2>{t('repeekAskTitle', { browser: props.browser })}</h2>
+        <p>{t('repeekAskText', { browser: props.browser })}</p>
+        <div className="dialog-buttons">
+          <button onClick={() => send({ type: 'repeek', on: false })}>{t('repeekNo')}</button>
+          <button className="go" onClick={() => send({ type: 'repeek', on: true })} autoFocus>
+            {t('repeekImport')}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function RepeekSetting(props: { repeek: Repeek | null }) {
+  const { t } = useUi()
+  const r = props.repeek
+  useRepeek(r)
+  const on = r?.choice === 'on'
+  const ready = !!r && (!!r.browser || !!r.version)
+  return (
+    <section className="setting">
+      <div className="setting-head">
+        <h2>Repeek</h2>
+        <p>{t('repeekText')}</p>
+        <p>{!ready ? t('repeekNone') : on && r?.version ? t('repeekVersion', { version: r.version }) : t('repeekFound', { browser: r?.browser ?? '' })}</p>
+      </div>
+      <div className="choices" role="radiogroup" aria-label="Repeek">
+        <button role="radio" aria-checked={on} disabled={!ready} className={`choice${on ? ' on' : ''}`} onClick={() => send({ type: 'repeek', on: true })}>
+          {t('on')}
+        </button>
+        <button role="radio" aria-checked={!on} disabled={!ready} className={`choice${!on ? ' on' : ''}`} onClick={() => send({ type: 'repeek', on: false })}>
+          {t('off')}
+        </button>
+      </div>
+    </section>
+  )
+}
+
+export function SitePage(props: { name: Name; map: string | null; steam: boolean; repeek: Repeek | null }) {
+  const { name, map, steam, repeek } = props
+  useRepeek(repeek)
   const [choice, setChoice] = useState<Choice | null>(() => read(name))
   const [login, setLogin] = useState<Login | null>(null)
   if (!choice)
@@ -81,7 +131,12 @@ export function SitePage(props: { name: Name; map: string | null; steam: boolean
         }}
       />
     )
-  return <SiteView name={name} anon={choice === 'out'} login={login} />
+  return (
+    <>
+      <SiteView name={name} anon={choice === 'out'} login={login} />
+      {name === 'faceit' && repeek && !repeek.choice && repeek.browser && <RepeekAsk browser={repeek.browser} />}
+    </>
+  )
 }
 
 function SiteView(props: { name: Name; anon: boolean; login: Login | null }) {

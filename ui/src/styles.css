@@ -185,10 +185,23 @@ button:focus-visible {
 }
 
 .rail-sep {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 9px;
+  cursor: grab;
+}
+
+.rail-sep::before {
+  content: '';
   width: 28px;
   height: 1px;
-  margin: 4px 0;
   background: var(--line);
+}
+
+.rail-sep:hover::before,
+.rail-sep.held::before {
+  background: var(--muted);
 }
 
 .side-head {
@@ -9357,6 +9370,65 @@ html.fs.idle * {
   white-space: nowrap;
   font: 600 10.5px/1 var(--display);
   letter-spacing: 0.01em;
+}
+
+.rail {
+  position: relative;
+}
+
+.rail [data-rail] {
+  touch-action: none;
+}
+
+.rail .sliding,
+.rail .held.dropping,
+.rail-slot {
+  transition: transform 0.14s ease-out;
+}
+
+.rail .held {
+  position: relative;
+  z-index: 2;
+  cursor: grabbing;
+}
+
+.rail .rail-btn.held {
+  color: var(--text);
+  background: var(--raised);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+
+.rail-slot {
+  position: absolute;
+  left: 50%;
+  width: 56px;
+  margin-left: -28px;
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px var(--muted);
+  pointer-events: none;
+}
+
+.rail-slot.thin {
+  background: none;
+  box-shadow: none;
+}
+
+.rail-said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rail .sliding,
+  .rail .held.dropping,
+  .rail-slot {
+    transition: none;
+  }
 }
 
 .rp-rowwrap {

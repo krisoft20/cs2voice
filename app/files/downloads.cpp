@@ -20,9 +20,12 @@ namespace downloads
 {
     const int MAX_AGE_DAYS = 3;
     const int MAX_PER_CHECK = 3;
+    const int FACEIT_LIST_SIZE = 30;
+    const size_t FACEIT_ID_LEN = 38; // "1-" + uuid, the demo file name starts with the match id
+    const char *DEMO_EXT = ".dem.zst";
     const DWORD FIRST_CHECK_MS = 60 * 1000;
     const DWORD CHECK_EVERY_MS = 10 * 60 * 1000;
-    const DWORD AFTER_MATCH_EVERY_MS = 30 * 1000;
+    const DWORD AFTER_MATCH_EVERY_MS = 15 * 1000;
     const ULONGLONG AFTER_MATCH_FOR_MS = 20 * 60 * 1000;
 
     const wchar_t *GCPD_URL = L"https://steamcommunity.com/my/gcpd/730?tab=matchhistorypremier";
@@ -54,9 +57,11 @@ namespace downloads
   const p = me && (me.payload || me)
   const uid = p && (p.id || p.guid || p.user_id)
   if (!uid) return JSON.stringify({ login: false })
-  const hist = await get('/api/stats/v1/stats/time/users/' + uid + '/games/cs2?page=0&size=10').catch(() => null)
+  const r = await fetch('/api/stats/v1/stats/time/users/' + uid + '/games/cs2?page=0&size=%SIZE%', { credentials: 'include' }).catch(() => null)
+  const hist = r && r.ok ? await r.json().catch(() => null) : null
+  const why = Array.isArray(hist) ? '' : 'history ' + (r ? 'status ' + r.status : 'request failed')
   const matches = (Array.isArray(hist) ? hist : []).map(m => ({ id: m.matchId, date: m.date || m.created_at || 0 }))
-  return JSON.stringify({ login: true, matches })
+  return JSON.stringify({ login: true, matches, why })
 })())JS";
 
     const char *FACEIT_LINK_JS = R"JS((async () => {
@@ -67,14 +72,7 @@ namespace downloads
   const age = t ? Math.round((Date.now() - t) / 1000) : -1
   const res = (p.demoURLs || [])[0]
   const fin = String(p.finishedAt ?? '') + ' ' + Object.keys(p).filter(k => /finish|ended|end_?time/i.test(k)).join(',')
-  if (!res) return JSON.stringify({ url: '', age, fin, why: 'no demo yet' })
-  const r = await fetch('/api/download/v2/demos/download-url', {
-    method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ resource_url: res }),
-  })
-  const j = r.ok ? await r.json() : null
-  const said = r.ok ? '' : ' ' + (r.headers.get('cf-mitigated') ? 'cloudflare ' : '') + (await r.text()).replace(/\s+/g, ' ').slice(0, 160)
-  return JSON.stringify({ url: (j && j.payload && j.payload.download_url) || '', resource: res, age, fin, why: r.ok ? '' : 'status ' + r.status + said })
+  return JSON.stringify({ resource: res || '', age, fin, why: res ? '' : 'no demo yet' })
 })())JS";
 
     struct job_t
@@ -101,10 +99,13 @@ namespace downloads
     bool g_checking = false;
     std::atomic<ULONGLONG> g_match_end{0};
     std::set<std::string> g_asked;
+    std::set<std::string> g_ready;
+    std::map<std::string, ULONGLONG> g_watch;
     std::map<std::string, ULONGLONG> g_waiting;
     std::map<std::string, int> g_tries;
     std::map<std::string, ULONGLONG> g_first;
     const DWORD WAIT_RETRY_MS = 4 * 1000;
+    const ULONGLONG WATCH_WAIT_MS = 120 * 1000;
     const int WAIT_FOR_S = 15 * 60;
 
     bool take_asked(const std::string &id)
@@ -151,7 +152,7 @@ namespace downloads
     bool known(const std::string &id)
     {
         std::lock_guard<std::mutex> lock(g_mu);
-        return g_done.count(id) || g_queued.count(id);
+        return g_done.count(id) || g_queued.count(id) || g_ready.count(id);
     }
 
     void queue(job_t job)
@@ -330,17 +331,22 @@ namespace downloads
                        {
             json_t r;
             std::string err;
-            std::string url = ok && json::parse(body, r, err) ? json::str(json::at(r, "url")) : "";
-            std::string res = ok ? json::str(json::at(r, "resource")) : "";
-            if (url.empty()) {
+            std::string res = ok && json::parse(body, r, err) ? json::str(json::at(r, "resource")) : "";
+            if (res.empty()) {
                 dbg::print("[downloads] faceit %s: %s", id.c_str(), ok ? json::str(json::at(r, "why")).c_str() : "no answer");
-            } else {
-                std::string name = file_part(res);
-                if (!safe_name(name))
-                    name = id + ".dem.zst";
-                queue({"faceit:" + id, url, text::wide(name), false});
+                return check_faceit_links(ids);
             }
-            check_faceit_links(ids); });
+
+            {
+                std::lock_guard<std::mutex> lock(g_mu);
+                g_ready.insert("faceit:" + id);
+            }
+            dbg::print("[downloads] faceit %s: demo ready", id.c_str());
+            g_checking = false;
+            if (web::faceit_room(id, true)) {
+                std::lock_guard<std::mutex> lock(g_mu);
+                g_watch[id] = GetTickCount64() + WATCH_WAIT_MS;
+            } });
     }
 
     void fetch_faceit(const std::string &raw)
@@ -364,9 +370,8 @@ namespace downloads
                        {
             json_t r;
             std::string err;
-            std::string url = ok && json::parse(body, r, err) ? json::str(json::at(r, "url")) : "";
-            std::string res = ok ? json::str(json::at(r, "resource")) : "";
-            if (url.empty()) {
+            std::string res = ok && json::parse(body, r, err) ? json::str(json::at(r, "resource")) : "";
+            if (res.empty()) {
                 std::lock_guard<std::mutex> lock(g_mu);
                 // keep asking for a while after the click: FACEIT answers 403 until the demo is ready
                 // only for a match that just ended: an old one (a meeting opened from the room) fails right away
@@ -383,26 +388,53 @@ namespace downloads
                 g_tries.erase(id);
                 g_first.erase(id);
                 g_asked.erase("faceit:" + id);
-                tell("demo_failed", "faceit:" + id, ",\"asked\":true,\"why\":\"" + std::string(ok && res.empty() ? "nodemo" : "failed") + "\"");
+                tell("demo_failed", "faceit:" + id, ",\"asked\":true,\"why\":\"" + std::string(ok ? "nodemo" : "failed") + "\"");
                 return;
             }
-            std::string name = file_part(res);
-            if (!safe_name(name))
-                name = id + ".dem.zst";
             {
                 std::lock_guard<std::mutex> lock(g_mu);
                 g_waiting.erase(id);
                 if (int n = g_tries[id])
-                    dbg::print("[downloads] faceit %s: link ready after %d tries", id.c_str(), n + 1);
+                    dbg::print("[downloads] faceit %s: demo ready after %d tries", id.c_str(), n + 1);
                 g_tries.erase(id);
                 g_first.erase(id);
             }
-            queue({"faceit:" + id, url, text::wide(name), false, true}); });
+            web::faceit_demo(id, [id](bool clicked)
+                             {
+                dbg::print("[downloads] faceit %s: watch demo %s", id.c_str(), clicked ? "clicked" : "button not found");
+                if (clicked)
+                    return;
+
+                {
+                    std::lock_guard<std::mutex> lock(g_mu);
+                    g_asked.erase("faceit:" + id);
+                }
+                tell("demo_failed", "faceit:" + id, ",\"asked\":true,\"why\":\"failed\""); }); });
+    }
+
+    bool page_demo(const std::string &url)
+    {
+        std::string name = file_part(url);
+        std::string id = text::lower(name.substr(0, FACEIT_ID_LEN));
+        bool demo = url.rfind("https://", 0) == 0 && name.size() > FACEIT_ID_LEN + strlen(DEMO_EXT) && name.compare(name.size() - strlen(DEMO_EXT), std::string::npos, DEMO_EXT) == 0;
+        if (!demo || !safe_name(name) || !safe_name(id))
+            return false;
+
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            g_asked.insert("faceit:" + id);
+            g_ready.erase("faceit:" + id);
+            g_watch.erase(id);
+        }
+        queue({ "faceit:" + id, url, text::wide(name), false, true });
+        return true;
     }
 
     void check_faceit()
     {
-        web::eval_page(FACEIT_URL, FACEIT_LIST_JS, [](bool ok, const std::string &body)
+        std::string js = FACEIT_LIST_JS;
+        js.replace(js.find("%SIZE%"), 6, std::to_string(FACEIT_LIST_SIZE));
+        web::eval_page(FACEIT_URL, js, [](bool ok, const std::string &body)
                        {
             json_t r;
             std::string err;
@@ -414,6 +446,12 @@ namespace downloads
             const json_t* login = json::at(r, "login");
             if (!login || !login->b) {
                 dbg::print("[downloads] faceit: not signed in");
+                g_checking = false;
+                return;
+            }
+            std::string why = json::str(json::at(r, "why"));
+            if (!why.empty()) {
+                dbg::print("[downloads] faceit: %s", why.c_str());
                 g_checking = false;
                 return;
             }
@@ -501,6 +539,26 @@ namespace downloads
             for (const std::string &id : due)
                 window::on_ui([id]
                               { fetch_faceit(id); });
+            std::vector<std::string> blocked;
+            {
+                std::lock_guard<std::mutex> lock(g_mu);
+                for (auto it = g_watch.begin(); it != g_watch.end();)
+                {
+                    if (now < it->second)
+                    {
+                        ++it;
+                        continue;
+                    }
+
+                    blocked.push_back(it->first);
+                    it = g_watch.erase(it);
+                }
+            }
+            for (const std::string &id : blocked)
+            {
+                dbg::print("[downloads] faceit %s: no download %llu s after watch demo, captcha or missing button", id.c_str(), WATCH_WAIT_MS / 1000);
+                tell("demo_failed", "faceit:" + id, ",\"asked\":false,\"why\":\"blocked\"");
+            }
             if (playing && !was_playing && g_faceit && gsi::demo_mode())
             {
                 // the FACEIT tab may never have been opened: ask once in the background for the live match

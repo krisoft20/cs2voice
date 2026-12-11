@@ -186,6 +186,7 @@ namespace perfs {
         map_geo_t* g = new map_geo_t();
         uint64_t t0 = GetTickCount64();
         if (!geo::load_map(*g, name, err)) {
+            dbg::print("[perfs] %s geometry failed %s", name.c_str(), err.c_str());
             delete g;
             g = nullptr;
         } else {

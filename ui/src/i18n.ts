@@ -44,7 +44,7 @@ export const translator = (lang: Lang): T => {
   const dict = entry(lang).dict
   const t: T = (key, vars) => {
     let s = dict[key] ?? en[key]
-    if (vars) for (const [k, v] of Object.entries(vars)) s = s.replace(`{${k}}`, String(v))
+    if (vars) for (const [k, v] of Object.entries(vars)) s = s.replaceAll(`{${k}}`, String(v))
     return s
   }
   t.lang = lang

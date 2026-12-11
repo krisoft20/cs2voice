@@ -1,6 +1,5 @@
-import { ROOM, SEL } from './contract'
+import { ROOM, SEL, WATCH_HASH } from './contract'
 import { get } from './net'
-import { afterMatch } from './rail'
 import { post, report } from './report'
 import { st } from './state'
 import { tr } from './text'
@@ -85,7 +84,6 @@ export function seen(id: string, p: any) {
       live = null
       clearTimeout(timer)
       sendLive()
-      if (l.state === 'FINISHED') afterMatch()
     }
     return
   }
@@ -114,7 +112,7 @@ function poll() {
 // Asks FACEIT for the player's active match. Runs on page changes, every IDLE_POLL_MS while
 // there is no live match, and right away when a socket message mentions a match.
 export function lookForMatch() {
-  const me = st.data && st.data.id
+  const me = st.id
   clearTimeout(idleTimer)
   idleTimer = setTimeout(lookForMatch, IDLE_POLL_MS)
   if (!me || looking || (live && !DONE.test(live.state))) return
@@ -212,6 +210,24 @@ function decorateReady(room: string) {
   if (copyBox.host.parentElement !== ready) ready.appendChild(copyBox.host)
 }
 
+const watchAction = (actions: Element[]) => actions.find(a => !a.closest('a')) as HTMLElement | undefined
+
+function watchDemo(id: string) {
+  const m = location.pathname.match(ROOM)
+  const box = m && m[1] === id && document.querySelector(SEL.finished)
+  const watch = box && watchAction([...box.querySelectorAll(SEL.finishedAction)])
+  if (!watch) return false
+  ;(watch.querySelector('button') || watch).click()
+  return true
+}
+
+// set when cs2voice opened this room to fetch the demo after a match, one click per page load
+let wanted = ''
+
+function watchWanted(room: string) {
+  if (wanted === room && watchDemo(room)) wanted = ''
+}
+
 const openBoxes = new WeakMap<Element, ReturnType<typeof shadowButton>>()
 
 function setOpenLabel(box: ReturnType<typeof shadowButton>, room: string) {
@@ -242,7 +258,7 @@ function decorateFinished(room: string) {
   openBoxes.set(box, b)
   setOpenLabel(b, room)
   const actions = [...box.querySelectorAll(SEL.finishedAction)]
-  const watch = actions.find(a => !a.closest('a'))
+  const watch = watchAction(actions)
   const back = actions.map(a => a.closest('a')).find(Boolean)
   if (watch) watch.after(b.host)
   else if (back) back.before(b.host)
@@ -255,9 +271,12 @@ export function decorateLive() {
   if (!m) return
   decorateReady(m[1])
   decorateFinished(m[1])
+  watchWanted(m[1])
 }
 
 export function initLive() {
+  const room = location.pathname.match(ROOM)
+  if (room && location.hash === WATCH_HASH) wanted = room[1]
   watchSocket()
   setInterval(checkFound, 1000)
   idleTimer = setTimeout(lookForMatch, 3000)
@@ -267,6 +286,7 @@ export function initLive() {
     b.click()
     return true
   }
+  ;(window as any).__cs2vWatch = watchDemo
   try {
     window.chrome.webview.addEventListener('message', (e: MessageEvent) => {
       const d = e.data
